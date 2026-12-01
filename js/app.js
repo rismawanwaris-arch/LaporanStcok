@@ -2493,32 +2493,67 @@ document.addEventListener('DOMContentLoaded', () => {
   // ============================================================
   let poSuggestions = [];
 
+  let poMeta = { stockDate: null, salesDateStart: null, salesDateEnd: null, salesDaysCount: 0 };
+  let poManualQtyMap = {};
+  let currentPOOutletModalItem = null;
+
   async function loadPOData() {
     const tableBody = document.getElementById('po-table-body');
     if (!tableBody) return;
 
     try {
-      tableBody.innerHTML = `<tr><td colspan="10" style="text-align: center; padding: 40px; color: var(--text-muted);"><i data-lucide="loader-2" class="spin"></i> Memuat rekomendasi PO belanja...</td></tr>`;
+      tableBody.innerHTML = `<tr><td colspan="12" style="text-align: center; padding: 40px; color: var(--text-muted);"><i data-lucide="loader-2" class="spin"></i> Memuat rencana belanja &amp; pantauan stok (PO)...</td></tr>`;
       if (window.lucide) lucide.createIcons();
 
-      const days = document.getElementById('po-days-filter')?.value || '7';
-      const url = `/api/analytics/po?stockDate=${encodeURIComponent(appState.currentDate || '')}&days=${encodeURIComponent(days)}`;
+      const daysVal = document.getElementById('po-days-filter')?.value || '7';
+      let url = `/api/analytics/po?stockDate=${encodeURIComponent(appState.currentDate || '')}&includeAll=1`;
+
+      if (daysVal === 'CUSTOM') {
+        const startDate = document.getElementById('po-start-date')?.value;
+        const endDate = document.getElementById('po-end-date')?.value;
+        if (startDate) url += `&startDate=${encodeURIComponent(startDate)}`;
+        if (endDate) url += `&endDate=${encodeURIComponent(endDate)}`;
+      } else {
+        url += `&days=${encodeURIComponent(daysVal)}`;
+      }
+
       const res = await fetch(url);
       const json = await res.json();
 
       if (!json.success || !Array.isArray(json.suggestions)) throw new Error(json.message || 'Gagal memuat PO');
 
       poSuggestions = json.suggestions;
+      poMeta = {
+        stockDate: json.stockDate,
+        salesDateStart: json.salesDateStart,
+        salesDateEnd: json.salesDateEnd,
+        salesDaysCount: json.salesDaysCount || 0
+      };
+
+      // Pre-fill custom date inputs if empty
+      const startInput = document.getElementById('po-start-date');
+      const endInput = document.getElementById('po-end-date');
+      if (startInput && !startInput.value && json.salesDateStart) startInput.value = json.salesDateStart;
+      if (endInput && !endInput.value && json.salesDateEnd) endInput.value = json.salesDateEnd;
+
+      const periodInfoEl = document.getElementById('po-period-info');
+      if (periodInfoEl) {
+        if (json.salesDateStart && json.salesDateEnd) {
+          periodInfoEl.textContent = `📅 Jual: ${formatDateDisplay(json.salesDateStart)} – ${formatDateDisplay(json.salesDateEnd)} (${json.salesDaysCount} hr) · Stok: ${formatDateDisplay(json.stockDate)}`;
+        } else {
+          periodInfoEl.textContent = `Stok per ${formatDateDisplay(json.stockDate)}`;
+        }
+      }
 
       const badge = document.getElementById('badge-po-count');
-      if (badge) badge.textContent = json.count || 0;
+      if (badge) badge.textContent = json.needPoCount ?? 0;
 
       populatePOMerkFilter(poSuggestions);
       populateCategoryFilter('po-category-filter', json.availableItemGroups);
       renderPOTable();
     } catch (err) {
       console.error('PO load error:', err);
-      tableBody.innerHTML = `<tr><td colspan="10" style="text-align: center; padding: 40px; color: var(--status-danger);">Gagal memuat rencana belanja: ${err.message}</td></tr>`;
+      tableBody.innerHTML = `<tr><td colspan="12" style="text-align: center; padding: 40px; color: var(--status-danger);">Gagal memuat rencana belanja: ${err.message}</td></tr>`;
     }
   }
 
@@ -2538,69 +2573,123 @@ document.addEventListener('DOMContentLoaded', () => {
     if (merks.has(currentVal)) filter.value = currentVal;
   }
 
+  function getFilteredPOSuggestions() {
+    const statusFilter = document.getElementById('po-status-filter')?.value || 'ALL';
+    const merkFilter = document.getElementById('po-merk-filter')?.value || 'ALL';
+    const categoryFilter = document.getElementById('po-category-filter')?.value || 'ALL';
+    const hideDiscontinue = document.getElementById('po-hide-discontinue')?.checked ?? true;
+    const query = (document.getElementById('po-search-input')?.value || '').toLowerCase().trim();
+
+    let filtered = poSuggestions.filter(s => {
+      if (hideDiscontinue && s.isDiscontinue) return false;
+      if (statusFilter === 'NEED_PO' && s.poStatus !== 'URGENT' && s.poStatus !== 'NEED_PO') return false;
+      else if (statusFilter === 'URGENT' && s.poStatus !== 'URGENT') return false;
+      else if (statusFilter === 'SAFE' && s.poStatus !== 'SAFE') return false;
+      else if (statusFilter === 'NO_SALES' && s.poStatus !== 'NO_SALES') return false;
+      if (merkFilter !== 'ALL' && s.merk !== merkFilter) return false;
+      if (categoryFilter !== 'ALL' && s.itemGroup !== categoryFilter) return false;
+      if (query && !s.itemName.toLowerCase().includes(query) && !s.itemCode.toLowerCase().includes(query)) return false;
+      return true;
+    });
+
+    return applyColumnSort(filtered, 'po-table-body');
+  }
+
   function renderPOTable() {
     const tableBody = document.getElementById('po-table-body');
     if (!tableBody) return;
 
-    const merkFilter = document.getElementById('po-merk-filter')?.value || 'ALL';
-    const categoryFilter = document.getElementById('po-category-filter')?.value || 'ALL';
-    const query = (document.getElementById('po-search-input')?.value || '').toLowerCase().trim();
+    const filtered = getFilteredPOSuggestions();
 
-    let filtered = poSuggestions.filter(s => {
-      if (merkFilter !== 'ALL' && s.merk !== merkFilter) return false;
-      if (categoryFilter !== 'ALL' && s.itemGroup !== categoryFilter) return false;
-      if (query && !s.itemName.toLowerCase().includes(query) && !s.itemCode.includes(query)) return false;
-      return true;
-    });
-
-    filtered = applyColumnSort(filtered, 'po-table-body');
-
-    const totalOrderPcs = filtered.reduce((sum, s) => sum + (s.suggestedQty || 0), 0);
-    const urgentCount = filtered.filter(s => s.urgency === 'HIGH').length;
+    const needPoItems = filtered.filter(s => s.suggestedQty > 0).length;
+    const totalSoldPcs = filtered.reduce((sum, s) => sum + (s.totalSold || 0), 0);
+    const totalGdgPcs = filtered.reduce((sum, s) => sum + (s.gdgStock || 0), 0);
+    const totalOutletPcs = filtered.reduce((sum, s) => sum + (s.outletStock || 0), 0);
+    const totalOrderPcs = filtered.reduce((sum, s) => {
+      const val = poManualQtyMap[s.itemCode] !== undefined ? poManualQtyMap[s.itemCode] : (s.suggestedQty || 0);
+      return sum + val;
+    }, 0);
 
     const statItems = document.getElementById('stat-po-items');
+    const statSold = document.getElementById('stat-po-sold');
+    const statStock = document.getElementById('stat-po-stock');
     const statQty = document.getElementById('stat-po-qty');
-    const statUrgent = document.getElementById('stat-po-urgent');
 
-    if (statItems) statItems.textContent = filtered.length;
-    if (statQty) statQty.textContent = totalOrderPcs.toLocaleString('id-ID');
-    if (statUrgent) statUrgent.textContent = urgentCount;
+    if (statItems) statItems.textContent = needPoItems.toLocaleString('id-ID');
+    if (statSold) statSold.textContent = `${totalSoldPcs.toLocaleString('id-ID')} PCS`;
+    if (statStock) statStock.textContent = `${(totalGdgPcs + totalOutletPcs).toLocaleString('id-ID')} PCS`;
+    if (statQty) statQty.textContent = `${totalOrderPcs.toLocaleString('id-ID')} PCS`;
 
     if (filtered.length === 0) {
-      tableBody.innerHTML = `<tr><td colspan="10" style="text-align: center; padding: 40px; color: var(--text-muted);">Seluruh stok jaringan masih di atas batas aman. Tidak ada order yang diperlukan!</td></tr>`;
+      tableBody.innerHTML = `<tr><td colspan="12" style="text-align: center; padding: 40px; color: var(--text-muted);">Tidak ada data barang yang sesuai filter.</td></tr>`;
       return;
     }
 
     let rowsHtml = '';
     filtered.forEach((s, idx) => {
-      const urgencyBadge = s.urgency === 'HIGH'
-        ? `<span class="status-badge badge-high-urgency">🔴 MENDESAK</span>`
-        : `<span class="status-badge badge-med-urgency">🟡 NORMAL</span>`;
+      let statusBadge = '';
+      if (s.poStatus === 'DISCONTINUE') {
+        statusBadge = `<span class="status-badge" style="background: rgba(148, 163, 184, 0.16); color: var(--text-muted);">⛔ DISCONTINUE</span>`;
+      } else if (s.poStatus === 'URGENT') {
+        statusBadge = `<span class="status-badge badge-high-urgency">🔴 MENDESAK</span>`;
+      } else if (s.poStatus === 'NEED_PO') {
+        statusBadge = `<span class="status-badge badge-med-urgency">🟡 PERLU PO</span>`;
+      } else if (s.poStatus === 'NO_SALES') {
+        statusBadge = `<span class="status-badge" style="background: rgba(148, 163, 184, 0.12); color: var(--text-muted);">⚪ 0 TERJUAL</span>`;
+      } else {
+        statusBadge = `<span class="status-badge" style="background: rgba(16, 185, 129, 0.14); color: var(--status-success);">🟢 AMAN</span>`;
+      }
+
       const mustHaveBadge = s.isMustHave
         ? ` <span class="status-badge" style="background: rgba(239, 68, 68, 0.16); color: #f87171; font-size: 9.5px; padding: 1px 5px;">🔥 WAJIB ADA</span>`
         : '';
-      const emptyInfo = s.emptyBranchesCount > 0
-        ? `<div style="font-size: 10px; color: var(--status-danger); margin-top: 2px;">${s.emptyBranchesCount} cabang kosong (GDG: ${s.gdgStock || 0})</div>`
+      const emptyInfo = s.emptyBranchesCount > 0 && !s.isDiscontinue
+        ? `<div style="font-size: 10px; color: var(--status-danger); margin-top: 2px;">${s.emptyBranchesCount} cabang kosong</div>`
         : '';
+
+      const docDisplay = s.daysLeft >= 999 ? '∞' : `${s.daysLeft} hr`;
+      const docColor = s.daysLeft < 3 && s.globalADS > 0 ? 'var(--status-danger)' : (s.daysLeft < 7 && s.globalADS > 0 ? 'var(--status-warning)' : 'var(--status-success)');
+      const orderVal = poManualQtyMap[s.itemCode] !== undefined ? poManualQtyMap[s.itemCode] : (s.suggestedQty || 0);
 
       rowsHtml += `
         <tr>
           <td style="text-align: center; color: var(--text-muted);">${idx + 1}</td>
-          <td style="font-family: monospace; font-size: 12px;">${escapeHtml(s.itemCode)}</td>
+          <td style="font-family: monospace; font-size: 11.5px;">${escapeHtml(s.itemCode)}</td>
           <td>
-            <div style="font-weight: 700;">${escapeHtml(s.itemName)}${mustHaveBadge}</div>
+            <div style="font-weight: 700;">
+              <a href="javascript:void(0)" class="outlet-name-link" data-action="open-po-outlets" data-code="${escapeHtml(s.itemCode)}" style="color: var(--text-primary); text-decoration: none; border-bottom: 1px dashed rgba(6, 182, 212, 0.45);" title="Klik untuk lihat penjualan &amp; stok real semua cabang">${escapeHtml(s.itemName)}</a>${mustHaveBadge}
+            </div>
             ${emptyInfo}
           </td>
           <td>
             <div style="font-size: 11.5px; color: var(--accent-cyan);">${escapeHtml(s.merk || '-')}</div>
             <div style="font-size: 10px; color: var(--text-muted);">${escapeHtml(s.itemGroup || '-')}</div>
           </td>
-          <td style="text-align: right; font-weight: 700;">${s.globalStock}</td>
-          <td style="text-align: right; color: var(--status-warning); font-weight: 700;">${s.globalADS}</td>
-          <td style="text-align: right; font-weight: 700; color: ${s.daysLeft < 3 ? 'var(--status-danger)' : 'var(--text-primary)'};">${s.daysLeft} hr</td>
-          <td style="text-align: right; color: var(--text-secondary);">${s.reorderPoint}</td>
-          <td style="text-align: right; font-weight: 800; color: var(--accent-cyan); font-size: 14px;">${s.suggestedQty} <span style="font-size: 11px; font-weight: 500;">PCS</span></td>
-          <td style="text-align: center;">${urgencyBadge}</td>
+          <td style="text-align: right;">
+            <div style="font-weight: 800; color: ${s.totalSold > 0 ? 'var(--status-warning)' : 'var(--text-muted)'}; font-size: 13px;">${(s.totalSold || 0).toLocaleString('id-ID')} <span style="font-size: 10px; font-weight: 500;">PCS</span></div>
+            <div style="font-size: 10px; color: var(--text-muted);">ADS: ${s.globalADS}/hr</div>
+          </td>
+          <td style="text-align: right; font-weight: 700; color: ${(s.gdgStock || 0) === 0 ? 'var(--status-danger)' : 'var(--text-primary)'};">${(s.gdgStock || 0).toLocaleString('id-ID')}</td>
+          <td style="text-align: right;">
+            <button type="button" data-action="open-po-outlets" data-code="${escapeHtml(s.itemCode)}" style="background: none; border: none; padding: 0; cursor: pointer; text-align: right; color: var(--text-primary);" title="Klik untuk rincian stok &amp; penjualan per cabang">
+              <div style="font-weight: 700; color: var(--accent-cyan); text-decoration: underline dotted;">${(s.outletStock || 0).toLocaleString('id-ID')}</div>
+              <div style="font-size: 10px; color: var(--text-muted);">${s.outletsWithStockCount || 0} cab ada stok</div>
+            </button>
+          </td>
+          <td style="text-align: right; font-weight: 800;">${(s.globalStock || 0).toLocaleString('id-ID')}</td>
+          <td style="text-align: right; font-weight: 700; color: ${docColor};">${docDisplay}</td>
+          <td style="text-align: right;">
+            <div style="display: inline-flex; align-items: center; gap: 4px; justify-content: flex-end;">
+              <input type="number" min="0" step="1" class="po-qty-input" data-code="${escapeHtml(s.itemCode)}" value="${orderVal}" style="width: 66px; padding: 4px 6px; text-align: right; font-weight: 800; font-size: 12.5px; border-radius: 5px; border: 1px solid ${orderVal > 0 ? 'var(--accent-cyan)' : 'var(--panel-border)'}; background: var(--input-bg); color: ${orderVal > 0 ? 'var(--accent-cyan)' : 'var(--text-muted)'};">
+            </div>
+            ${poManualQtyMap[s.itemCode] !== undefined && poManualQtyMap[s.itemCode] !== s.suggestedQty ? `<div style="font-size: 9.5px; color: var(--text-muted);">Saran: ${s.suggestedQty}</div>` : ''}
+          </td>
+          <td style="text-align: center;">${statusBadge}</td>
+          <td style="text-align: center;">
+            <button type="button" class="btn btn-secondary btn-sm" data-action="open-po-outlets" data-code="${escapeHtml(s.itemCode)}" style="padding: 3px 8px; font-size: 11px; white-space: nowrap;" title="Lihat penjualan &amp; stok real di seluruh cabang">
+              📊 Cabang
+            </button>
+          </td>
         </tr>
       `;
     });
@@ -2608,49 +2697,292 @@ document.addEventListener('DOMContentLoaded', () => {
     tableBody.innerHTML = rowsHtml;
   }
 
+  function openPOOutletModal(itemCode) {
+    const item = poSuggestions.find(s => s.itemCode === itemCode);
+    if (!item) return;
+
+    currentPOOutletModalItem = item;
+    const backdrop = document.getElementById('po-outlet-modal-backdrop');
+    const titleEl = document.getElementById('po-outlet-modal-title');
+    const badgeEl = document.getElementById('po-outlet-modal-badge');
+    const subtitleEl = document.getElementById('po-outlet-modal-subtitle');
+    const summaryEl = document.getElementById('po-outlet-modal-summary');
+    const searchInput = document.getElementById('po-outlet-modal-search');
+    const filterSelect = document.getElementById('po-outlet-modal-filter');
+
+    if (searchInput) searchInput.value = '';
+    if (filterSelect) filterSelect.value = 'ALL';
+
+    if (titleEl) titleEl.textContent = item.itemName;
+    if (badgeEl) {
+      badgeEl.innerHTML = `<span style="font-family: monospace; font-size: 11px; padding: 2px 7px; border-radius: 5px; background: rgba(6, 182, 212, 0.14); color: var(--accent-cyan);">${escapeHtml(item.itemCode)}</span>`;
+    }
+    if (subtitleEl) {
+      const periodText = poMeta.salesDateStart && poMeta.salesDateEnd
+        ? `${formatDateDisplay(poMeta.salesDateStart)} – ${formatDateDisplay(poMeta.salesDateEnd)} (${poMeta.salesDaysCount} hari)`
+        : `${poMeta.salesDaysCount} hari terakhir`;
+      subtitleEl.textContent = `${item.merk || '-'} · ${item.itemGroup || '-'} · Periode Penjualan: ${periodText} · Stok per ${formatDateDisplay(poMeta.stockDate)}`;
+    }
+
+    if (summaryEl) {
+      summaryEl.innerHTML = `
+        <div style="padding: 8px 12px; border-radius: var(--radius-sm); background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.25);">
+          <div style="font-size: 10.5px; color: var(--text-secondary);">Total Terjual (Periode)</div>
+          <div style="font-size: 16px; font-weight: 800; color: var(--status-warning);">${(item.totalSold || 0).toLocaleString('id-ID')} PCS</div>
+        </div>
+        <div style="padding: 8px 12px; border-radius: var(--radius-sm); background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.25);">
+          <div style="font-size: 10.5px; color: var(--text-secondary);">Stok Gudang (GDG)</div>
+          <div style="font-size: 16px; font-weight: 800; color: var(--status-success);">${(item.gdgStock || 0).toLocaleString('id-ID')} PCS</div>
+        </div>
+        <div style="padding: 8px 12px; border-radius: var(--radius-sm); background: rgba(6, 182, 212, 0.1); border: 1px solid rgba(6, 182, 212, 0.25);">
+          <div style="font-size: 10.5px; color: var(--text-secondary);">Stok Real Outlet</div>
+          <div style="font-size: 16px; font-weight: 800; color: var(--accent-cyan);">${(item.outletStock || 0).toLocaleString('id-ID')} PCS</div>
+        </div>
+        <div style="padding: 8px 12px; border-radius: var(--radius-sm); background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.25);">
+          <div style="font-size: 10.5px; color: var(--text-secondary);">Cabang Stok Kosong</div>
+          <div style="font-size: 16px; font-weight: 800; color: var(--status-danger);">${item.emptyBranchesCount || 0} Cabang</div>
+        </div>
+      `;
+    }
+
+    renderPOOutletModalTable();
+    if (backdrop) backdrop.style.display = 'flex';
+    if (window.lucide) setTimeout(() => lucide.createIcons(), 20);
+  }
+
+  function closePOOutletModal() {
+    const backdrop = document.getElementById('po-outlet-modal-backdrop');
+    if (backdrop) backdrop.style.display = 'none';
+    currentPOOutletModalItem = null;
+  }
+
+  function renderPOOutletModalTable() {
+    const tbody = document.getElementById('po-outlet-modal-tbody');
+    const footerEl = document.getElementById('po-outlet-modal-footer-stats');
+    if (!tbody || !currentPOOutletModalItem) return;
+
+    const list = currentPOOutletModalItem.outletBreakdown || [];
+    const query = (document.getElementById('po-outlet-modal-search')?.value || '').toLowerCase().trim();
+    const filterVal = document.getElementById('po-outlet-modal-filter')?.value || 'ALL';
+
+    const filtered = list.filter(o => {
+      if (query && !o.outlet.toLowerCase().includes(query)) return false;
+      if (filterVal === 'SOLD' && o.sold <= 0) return false;
+      if (filterVal === 'HAS_STOCK' && o.stock <= 0) return false;
+      if (filterVal === 'EMPTY' && o.stock > 0) return false;
+      return true;
+    });
+
+    if (filtered.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; padding: 24px; color: var(--text-muted);">Tidak ada cabang yang sesuai filter.</td></tr>`;
+      if (footerEl) footerEl.textContent = '';
+      return;
+    }
+
+    let sumSold = 0;
+    let sumStock = 0;
+    let rowsHtml = '';
+
+    filtered.forEach((o, idx) => {
+      sumSold += o.sold || 0;
+      sumStock += o.stock || 0;
+
+      const docText = o.doc >= 999 ? '∞' : (o.ads > 0 ? `${o.doc} hr` : '-');
+      let badge = '';
+      if (o.isGdg) {
+        badge = `<span class="status-badge" style="background: rgba(6, 182, 212, 0.14); color: var(--accent-cyan); font-size: 10px;">GUDANG</span>`;
+      } else if (o.status === 'OUT_OF_STOCK') {
+        badge = `<span class="status-badge badge-high-urgency" style="font-size: 10px;">KOSONG</span>`;
+      } else if (o.status === 'CRITICAL') {
+        badge = `<span class="status-badge badge-high-urgency" style="font-size: 10px;">KRITIS</span>`;
+      } else if (o.status === 'WARNING') {
+        badge = `<span class="status-badge badge-med-urgency" style="font-size: 10px;">MENIPIS</span>`;
+      } else if (o.status === 'OVERSTOCK') {
+        badge = `<span class="status-badge" style="background: rgba(168, 85, 247, 0.14); color: #c084fc; font-size: 10px;">OVERSTOCK</span>`;
+      } else if (o.status === 'DEAD_STOCK') {
+        badge = `<span class="status-badge" style="background: rgba(148, 163, 184, 0.15); color: var(--text-muted); font-size: 10px;">DEAD STOCK</span>`;
+      } else if (o.stock > 0) {
+        badge = `<span class="status-badge" style="background: rgba(16, 185, 129, 0.14); color: var(--status-success); font-size: 10px;">AMAN</span>`;
+      } else {
+        badge = `<span style="font-size: 10px; color: var(--text-muted);">-</span>`;
+      }
+
+      rowsHtml += `
+        <tr style="${o.isGdg ? 'background: rgba(6, 182, 212, 0.06); font-weight: 700;' : ''}">
+          <td style="text-align: center; color: var(--text-muted);">${idx + 1}</td>
+          <td style="font-weight: 700;">${escapeHtml(o.outlet)}</td>
+          <td style="text-align: right; font-weight: 700; color: ${o.sold > 0 ? 'var(--status-warning)' : 'var(--text-muted)'};">${(o.sold || 0).toLocaleString('id-ID')}</td>
+          <td style="text-align: right; color: var(--text-secondary);">${o.ads || 0}</td>
+          <td style="text-align: right; font-weight: 800; color: ${o.stock === 0 ? 'var(--status-danger)' : 'var(--text-primary)'};">${(o.stock || 0).toLocaleString('id-ID')}</td>
+          <td style="text-align: right; color: var(--text-secondary);">${docText}</td>
+          <td style="text-align: center;">${badge}</td>
+        </tr>
+      `;
+    });
+
+    rowsHtml += `
+      <tr style="background: rgba(255,255,255,0.04); font-weight: 800; border-top: 2px solid var(--panel-border);">
+        <td colspan="2" style="text-align: right;">TOTAL (${filtered.length} Cabang):</td>
+        <td style="text-align: right; color: var(--status-warning);">${sumSold.toLocaleString('id-ID')} PCS</td>
+        <td></td>
+        <td style="text-align: right; color: var(--accent-cyan);">${sumStock.toLocaleString('id-ID')} PCS</td>
+        <td colspan="2"></td>
+      </tr>
+    `;
+
+    tbody.innerHTML = rowsHtml;
+    if (footerEl) {
+      footerEl.textContent = `Menampilkan ${filtered.length} dari ${list.length} cabang · Total Terjual: ${sumSold.toLocaleString('id-ID')} PCS · Total Stok: ${sumStock.toLocaleString('id-ID')} PCS`;
+    }
+  }
+
   function setupPOControls() {
     const daysFilter = document.getElementById('po-days-filter');
+    const customDateGroup = document.getElementById('po-custom-date-group');
+    const btnApplyDates = document.getElementById('btn-po-apply-dates');
+    const statusFilter = document.getElementById('po-status-filter');
     const merkFilter = document.getElementById('po-merk-filter');
+    const categoryFilter = document.getElementById('po-category-filter');
+    const hideDiscontinueEl = document.getElementById('po-hide-discontinue');
     const searchInput = document.getElementById('po-search-input');
     const btnExport = document.getElementById('btn-export-po');
-
-    const categoryFilter = document.getElementById('po-category-filter');
+    const poTable = document.getElementById('po-table');
 
     initSortableTable('po-table-body', renderPOTable);
 
-    if (daysFilter) daysFilter.addEventListener('change', loadPOData);
+    if (daysFilter) {
+      daysFilter.addEventListener('change', () => {
+        if (daysFilter.value === 'CUSTOM') {
+          if (customDateGroup) customDateGroup.style.display = 'inline-flex';
+        } else {
+          if (customDateGroup) customDateGroup.style.display = 'none';
+          loadPOData();
+        }
+      });
+    }
 
+    if (btnApplyDates) {
+      btnApplyDates.addEventListener('click', () => {
+        const s = document.getElementById('po-start-date')?.value;
+        const e = document.getElementById('po-end-date')?.value;
+        if (s && e && s > e) {
+          alert('Tanggal mulai tidak boleh lebih besar dari tanggal akhir.');
+          return;
+        }
+        loadPOData();
+      });
+    }
+
+    if (statusFilter) statusFilter.addEventListener('change', renderPOTable);
     if (merkFilter) merkFilter.addEventListener('change', renderPOTable);
     if (categoryFilter) categoryFilter.addEventListener('change', renderPOTable);
+    if (hideDiscontinueEl) hideDiscontinueEl.addEventListener('change', renderPOTable);
     if (searchInput) searchInput.addEventListener('input', renderPOTable);
+
+    if (poTable && !poTable.dataset.wired) {
+      poTable.dataset.wired = 'true';
+      poTable.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-action="open-po-outlets"]');
+        if (btn) {
+          e.preventDefault();
+          const code = btn.getAttribute('data-code');
+          if (code) openPOOutletModal(code);
+        }
+      });
+      poTable.addEventListener('input', (e) => {
+        if (e.target.classList.contains('po-qty-input')) {
+          const code = e.target.getAttribute('data-code');
+          const val = Math.max(0, parseInt(e.target.value, 10) || 0);
+          if (code) poManualQtyMap[code] = val;
+          // Refresh total order KPI without rebuilding DOM
+          const filtered = getFilteredPOSuggestions();
+          const totalOrderPcs = filtered.reduce((sum, s) => {
+            const v = poManualQtyMap[s.itemCode] !== undefined ? poManualQtyMap[s.itemCode] : (s.suggestedQty || 0);
+            return sum + v;
+          }, 0);
+          const statQty = document.getElementById('stat-po-qty');
+          if (statQty) statQty.textContent = `${totalOrderPcs.toLocaleString('id-ID')} PCS`;
+        }
+      });
+    }
+
+    // Modal controls
+    const modalBackdrop = document.getElementById('po-outlet-modal-backdrop');
+    const btnCloseModal = document.getElementById('btn-close-po-outlet-modal');
+    const btnCloseModalBottom = document.getElementById('btn-close-po-outlet-modal-bottom');
+    const modalSearch = document.getElementById('po-outlet-modal-search');
+    const modalFilter = document.getElementById('po-outlet-modal-filter');
+    const btnExportModal = document.getElementById('btn-export-po-outlet');
+
+    if (btnCloseModal) btnCloseModal.addEventListener('click', closePOOutletModal);
+    if (btnCloseModalBottom) btnCloseModalBottom.addEventListener('click', closePOOutletModal);
+    if (modalBackdrop) {
+      modalBackdrop.addEventListener('click', (e) => {
+        if (e.target === modalBackdrop) closePOOutletModal();
+      });
+    }
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && modalBackdrop && modalBackdrop.style.display !== 'none') {
+        closePOOutletModal();
+      }
+    });
+    if (modalSearch) modalSearch.addEventListener('input', renderPOOutletModalTable);
+    if (modalFilter) modalFilter.addEventListener('change', renderPOOutletModalTable);
+
+    if (btnExportModal) {
+      btnExportModal.addEventListener('click', async () => {
+        if (!currentPOOutletModalItem || !currentPOOutletModalItem.outletBreakdown) return;
+        try { await ensureXLSX(); } catch (e) { alert('Pustaka ekspor Excel gagal dimuat. Periksa koneksi internet Anda.'); return; }
+        const dataToExport = currentPOOutletModalItem.outletBreakdown.map((o, i) => ({
+          'No': i + 1,
+          'Cabang': o.outlet,
+          'Qty Terjual (Periode)': o.sold,
+          'ADS (/Hari)': o.ads,
+          'Stok Real (PCS)': o.stock,
+          'Ketahanan (Hari)': o.doc >= 999 ? 'Tak Terbatas' : o.doc,
+          'Status': o.isGdg ? 'Gudang Pusat' : o.status
+        }));
+        const ws = XLSX.utils.json_to_sheet(dataToExport);
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, ws, 'Rincian_Cabang');
+        const safeName = currentPOOutletModalItem.itemCode.replace(/[^a-zA-Z0-9_-]/g, '_');
+        XLSX.writeFile(wb, `Rincian_Cabang_${safeName}.xlsx`);
+      });
+    }
 
     if (btnExport) {
       btnExport.addEventListener('click', async () => {
-        if (!poSuggestions || poSuggestions.length === 0) {
-          alert('Tidak ada saran PO untuk diekspor.');
+        const filtered = getFilteredPOSuggestions();
+        if (!filtered || filtered.length === 0) {
+          alert('Tidak ada data PO untuk diekspor.');
           return;
         }
         try { await ensureXLSX(); } catch (e) { alert('Pustaka ekspor Excel gagal dimuat. Periksa koneksi internet Anda.'); return; }
 
-        const dataToExport = poSuggestions.map((s, i) => ({
-          'No': i + 1,
-          'Kode Item': s.itemCode,
-          'Nama Barang': s.itemName,
-          'Merk': s.merk,
-          'Kategori': s.itemGroup,
-          'Stok Jaringan Saat Ini': s.globalStock,
-          'Penjualan/Hari (ADS)': s.globalADS,
-          'Sisa Ketahanan (Hari)': s.daysLeft,
-          'Titik Pesan (ROP)': s.reorderPoint,
-          'Target Stok Jaringan': s.targetStock,
-          'Saran Order (PO Qty)': s.suggestedQty,
-          'Tingkat Urgensi': s.urgency === 'HIGH' ? 'Mendesak' : 'Normal'
-        }));
+        const dataToExport = filtered.map((s, i) => {
+          const finalOrder = poManualQtyMap[s.itemCode] !== undefined ? poManualQtyMap[s.itemCode] : (s.suggestedQty || 0);
+          return {
+            'No': i + 1,
+            'Kode Item': s.itemCode,
+            'Nama Barang': s.itemName,
+            'Merk': s.merk,
+            'Kategori': s.itemGroup,
+            'Terjual (Periode)': s.totalSold,
+            'Penjualan/Hari (ADS)': s.globalADS,
+            'Stok GDG': s.gdgStock,
+            'Stok Real Outlet': s.outletStock,
+            'Total Stok Jaringan': s.globalStock,
+            'Sisa Ketahanan (Hari)': s.daysLeft >= 999 ? 'Aman' : s.daysLeft,
+            'Saran Sistem (PO Qty)': s.suggestedQty,
+            'Order Final (PO Qty)': finalOrder,
+            'Status': s.poStatus
+          };
+        });
 
         const ws = XLSX.utils.json_to_sheet(dataToExport);
         const wb = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(wb, ws, 'Draft_PO');
-        const filename = `Draft_PO_Pembelian_${appState.currentDate || 'Aktif'}.xlsx`;
+        XLSX.utils.book_append_sheet(wb, ws, 'Rencana_PO');
+        const filename = `Rencana_Belanja_PO_${poMeta.stockDate || appState.currentDate || 'Aktif'}.xlsx`;
         XLSX.writeFile(wb, filename);
       });
     }

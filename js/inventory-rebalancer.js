@@ -277,31 +277,40 @@ class InventoryRebalancer {
     const leadTimeDays = options.leadTimeDays || 2;    // Delivery time from distributor (biasanya 1-2 hari)
     const safetyDays = options.safetyDays || 2;        // Buffer stock days (2 hari buffer)
     const targetCoverageDays = options.targetDays || 7;// Target total stock in network (7 hari perputaran cashflow)
+    const includeAll = !!options.includeAll;
 
     const suggestions = [];
+    const allOutlets = Array.isArray(integratedData.allOutlets) ? integratedData.allOutlets : [];
+    const settings = integratedData.settings || {};
+    const minSenderKeepPcs = Math.max(1, parseInt(settings.minSenderKeepPcs ?? 5, 10) || 5);
+    const maxTransferPct = Math.min(90, Math.max(10, parseInt(settings.maxTransferPct ?? 50, 10) || 50));
+    const minKeepRatio = (100 - maxTransferPct) / 100;
 
     Object.values(integratedData.items).forEach(item => {
       const globalADS = item.totalADS || 0;
-      if (globalADS <= 0) return; // Don't reorder non-selling items
+      const totalSold = item.totalSold || 0;
+      const isDiscontinue = /\bdiscontinue\b|\(discontinue\)/i.test(item.name || '');
+
+      if (!includeAll && (globalADS <= 0 || isDiscontinue)) return;
 
       const globalStock = item.totalStock || 0;
       const gdgStock = item.gdgStock || 0;
+      const outletStock = Math.max(0, globalStock - gdgStock);
       const reorderPoint = Math.ceil(globalADS * (leadTimeDays + safetyDays));
       const targetStock = Math.ceil(globalADS * targetCoverageDays);
 
       // Calculate branch-level critical deficit vs transferable supply
-      // (Catches the case where globalStock > reorderPoint because 25 branches hold 1 pc each,
-      //  while 10 branches are 0-stock and GDG is empty!)
       let criticalBranchDeficit = 0;
       let transferableSupply = gdgStock;
       let emptyBranchesCount = 0;
-      const settings = integratedData.settings || {};
-      const minSenderKeepPcs = Math.max(1, parseInt(settings.minSenderKeepPcs ?? 5, 10) || 5);
-      const maxTransferPct = Math.min(90, Math.max(10, parseInt(settings.maxTransferPct ?? 50, 10) || 50));
-      const minKeepRatio = (100 - maxTransferPct) / 100;
+      let outletsWithStockCount = 0;
+      let outletsWithSalesCount = 0;
 
       Object.entries(item.outlets).forEach(([outlet, out]) => {
         if (outlet === 'GDG') return;
+        if ((out.stock || 0) > 0) outletsWithStockCount += 1;
+        if ((out.sold || 0) > 0) outletsWithSalesCount += 1;
+
         const baseMinKeep = item.isMustHave ? Math.max(minSenderKeepPcs, 5) : minSenderKeepPcs;
         const minKeepByPct = Math.ceil((out.stock || 0) * minKeepRatio);
 
@@ -319,55 +328,113 @@ class InventoryRebalancer {
       });
 
       const unfulfilledDeficit = Math.max(0, criticalBranchDeficit - transferableSupply);
-      const needsNetworkReorder = globalStock <= reorderPoint;
-      const needsBranchRescueOrder = unfulfilledDeficit >= 3 && emptyBranchesCount >= 2 && (item.isMustHave || globalADS >= 1);
+      const needsNetworkReorder = globalADS > 0 && globalStock <= reorderPoint;
+      const needsBranchRescueOrder = globalADS > 0 && unfulfilledDeficit >= 3 && emptyBranchesCount >= 2 && (item.isMustHave || globalADS >= 1);
+      const needsPO = !isDiscontinue && (needsNetworkReorder || needsBranchRescueOrder);
 
-      if (needsNetworkReorder || needsBranchRescueOrder) {
-        let suggestedQty = Math.max(targetStock - globalStock, unfulfilledDeficit);
-        if (suggestedQty <= 0) return;
-
-        // Round to nearest 5 pcs for retail packaging practicality
+      let suggestedQty = 0;
+      if (needsPO) {
+        suggestedQty = Math.max(targetStock - globalStock, unfulfilledDeficit);
         if (suggestedQty > 5) {
           suggestedQty = Math.ceil(suggestedQty / 5) * 5;
         }
+        if (suggestedQty <= 0) suggestedQty = 0;
+      }
 
-        const isHighUrgency = globalStock <= Math.ceil(globalADS * leadTimeDays)
-          || (item.isMustHave && emptyBranchesCount >= 3 && gdgStock === 0);
-        const urgency = isHighUrgency ? 'HIGH' : 'MEDIUM';
+      if (!includeAll && suggestedQty <= 0) return;
 
-        const poReason = needsNetworkReorder
-          ? `Stok jaringan (${globalStock} PCS) di bawah titik pesan (${reorderPoint} PCS)`
-          : `Stok GDG habis & ${emptyBranchesCount} cabang kosong (defisit ${unfulfilledDeficit} PCS tidak tertutupi transfer)`;
+      const isHighUrgency = suggestedQty > 0 && (
+        globalStock <= Math.ceil(globalADS * leadTimeDays) ||
+        (item.isMustHave && emptyBranchesCount >= 3 && gdgStock === 0)
+      );
 
-        suggestions.push({
-          itemCode: item.code,
-          itemName: item.name,
-          merk: item.merk,
-          itemGroup: item.itemGroup,
-          isMustHave: !!item.isMustHave,
-          abcClass: item.abcClass || '-',
-          globalStock,
-          gdgStock,
-          emptyBranchesCount,
-          globalADS,
-          globalDoC: item.globalDoC,
-          reorderPoint,
-          targetStock,
-          suggestedQty,
-          unitCost: item.unitCost || 0,
-          estimatedCost: Math.round(suggestedQty * (item.unitCost || 0)),
-          urgency,
-          poReason,
-          daysLeft: item.globalDoC
+      let poStatus = 'SAFE';
+      let urgency = 'LOW';
+      if (isDiscontinue) {
+        poStatus = 'DISCONTINUE';
+        urgency = 'NONE';
+      } else if (suggestedQty > 0 && isHighUrgency) {
+        poStatus = 'URGENT';
+        urgency = 'HIGH';
+      } else if (suggestedQty > 0) {
+        poStatus = 'NEED_PO';
+        urgency = 'MEDIUM';
+      } else if (globalADS <= 0 && totalSold <= 0) {
+        poStatus = 'NO_SALES';
+        urgency = 'NONE';
+      }
+
+      const poReason = needsNetworkReorder
+        ? `Stok jaringan (${globalStock} PCS) di bawah titik pesan (${reorderPoint} PCS)`
+        : (needsBranchRescueOrder
+          ? `Stok GDG habis & ${emptyBranchesCount} cabang kosong (defisit ${unfulfilledDeficit} PCS tidak tertutupi transfer)`
+          : (isDiscontinue ? 'Produk discontinue' : (totalSold > 0 ? 'Stok jaringan masih mencukupi' : 'Belum ada penjualan pada periode ini')));
+
+      // Build per-outlet breakdown for all outlets when includeAll is enabled
+      let outletBreakdown = undefined;
+      if (includeAll) {
+        const outletKeys = allOutlets.length > 0 ? allOutlets : Object.keys(item.outlets);
+        outletBreakdown = outletKeys.map(outletName => {
+          const out = item.outlets[outletName];
+          return {
+            outlet: outletName,
+            isGdg: outletName === 'GDG',
+            stock: out ? (out.stock || 0) : 0,
+            sold: out ? (out.sold || 0) : 0,
+            ads: out ? (out.ads || 0) : 0,
+            doc: out ? (out.doc || 0) : 0,
+            status: out ? out.status : 'EMPTY'
+          };
+        }).sort((a, b) => {
+          if (a.isGdg !== b.isGdg) return a.isGdg ? -1 : 1;
+          if (b.sold !== a.sold) return b.sold - a.sold;
+          if (b.stock !== a.stock) return b.stock - a.stock;
+          return a.outlet.localeCompare(b.outlet);
         });
       }
+
+      suggestions.push({
+        itemCode: item.code,
+        itemName: item.name,
+        merk: item.merk,
+        itemGroup: item.itemGroup,
+        isMustHave: !!item.isMustHave,
+        isDiscontinue,
+        abcClass: item.abcClass || '-',
+        totalSold,
+        globalStock,
+        gdgStock,
+        outletStock,
+        outletsWithStockCount,
+        outletsWithSalesCount,
+        emptyBranchesCount,
+        globalADS,
+        periodADS: item.periodADS ?? globalADS,
+        globalDoC: item.globalDoC,
+        reorderPoint,
+        targetStock,
+        suggestedQty,
+        unitCost: item.unitCost || 0,
+        estimatedCost: Math.round(suggestedQty * (item.unitCost || 0)),
+        urgency,
+        poStatus,
+        poReason,
+        daysLeft: item.globalDoC,
+        outletBreakdown
+      });
     });
 
-    // Sort by HIGH urgency first, Must-Have first, then lowest days left
+    // Sort: URGENT -> NEED_PO -> SAFE -> NO_SALES -> DISCONTINUE; then by totalSold DESC
+    const statusOrder = { URGENT: 0, NEED_PO: 1, SAFE: 2, NO_SALES: 3, DISCONTINUE: 4 };
     suggestions.sort((a, b) => {
-      if (a.urgency !== b.urgency) return a.urgency === 'HIGH' ? -1 : 1;
-      if (a.isMustHave !== b.isMustHave) return a.isMustHave ? -1 : 1;
-      return a.daysLeft - b.daysLeft;
+      const oa = statusOrder[a.poStatus] ?? 9;
+      const ob = statusOrder[b.poStatus] ?? 9;
+      if (oa !== ob) return oa - ob;
+      if (a.suggestedQty > 0 && b.suggestedQty > 0) {
+        if (a.isMustHave !== b.isMustHave) return a.isMustHave ? -1 : 1;
+        return a.daysLeft - b.daysLeft;
+      }
+      return b.totalSold - a.totalSold;
     });
     return suggestions;
   }

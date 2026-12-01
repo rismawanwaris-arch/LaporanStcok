@@ -665,13 +665,25 @@ const server = http.createServer((req, res) => {
       const stockDate = parsedUrl.searchParams.get('stockDate') || undefined;
       const days = parseInt(parsedUrl.searchParams.get('days') || '7', 10);
       const targetDays = parseInt(parsedUrl.searchParams.get('targetDays') || '7', 10);
-      const integrated = db.getIntegratedData(stockDate, days);
-      const poSuggestions = InventoryRebalancer.generatePOSuggestions(integrated, { targetDays });
+      const startDateRaw = parsedUrl.searchParams.get('startDate');
+      const endDateRaw = parsedUrl.searchParams.get('endDate');
+      const startDate = isValidDateString(startDateRaw) ? startDateRaw : undefined;
+      const endDate = isValidDateString(endDateRaw) ? endDateRaw : undefined;
+      const includeAll = parsedUrl.searchParams.get('includeAll') === '1' || parsedUrl.searchParams.get('includeAll') === 'true';
+
+      const integrated = db.getIntegratedData(stockDate, days, { startDate, endDate });
+      const poSuggestions = InventoryRebalancer.generatePOSuggestions(integrated, { targetDays, includeAll });
+      const needPoCount = poSuggestions.filter(s => s.suggestedQty > 0).length;
+
       return sendJson(req, res, 200, {
         success: true,
         stockDate: integrated.stockDate,
         salesDates: integrated.salesDates,
+        salesDateStart: integrated.salesDateStart,
+        salesDateEnd: integrated.salesDateEnd,
+        salesDaysCount: integrated.salesDaysCount,
         count: poSuggestions.length,
+        needPoCount,
         suggestions: poSuggestions,
         availableItemGroups: integrated.availableItemGroups
       });

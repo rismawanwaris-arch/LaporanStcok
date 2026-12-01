@@ -546,9 +546,10 @@ class StockDatabase {
   /**
    * Generates integrated data combining Current Stock, Sales, and Purchases.
    * @param {string} [stockDate] - Specific stock date or latest
-   * @param {number} [daysWindow=1] - Days of sales to consider for ADS
+   * @param {number} [daysWindow=7] - Days of sales to consider for ADS
+   * @param {Object} [options] - Optional { startDate, endDate } for custom sales range
    */
-  getIntegratedData(stockDate, daysWindow = 7) {
+  getIntegratedData(stockDate, daysWindow = 7, options = {}) {
     const itemGroupMap = this.getItemGroupByCode();
 
     function daysBetween(a, b) {
@@ -574,9 +575,18 @@ class StockDatabase {
         `).all(targetStockDate)
       : [];
 
-    // 3. Fetch sales aggregation in the selected window
+    // 3. Fetch sales aggregation in the selected window or custom date range
     const salesDates = this.db.prepare(`SELECT DISTINCT transaction_date FROM sales_records ORDER BY transaction_date DESC`).all().map(r => r.transaction_date);
-    const activeSalesDates = salesDates.slice(0, Math.max(1, daysWindow));
+    let activeSalesDates;
+    if (options && (options.startDate || options.endDate)) {
+      activeSalesDates = salesDates.filter(d => {
+        if (options.startDate && d < options.startDate) return false;
+        if (options.endDate && d > options.endDate) return false;
+        return true;
+      });
+    } else {
+      activeSalesDates = salesDates.slice(0, Math.max(1, daysWindow));
+    }
     const totalHistoricalSalesDays = Math.max(1, salesDates.length);
 
     // Determine the calendar span of historical data in the DB
@@ -802,6 +812,7 @@ class StockDatabase {
       const rawGlobalADS = +(item.totalSold / numSalesDays).toFixed(2);
       const sInfo = itemCostFromSalesMap[item.code];
       const historicalGlobalADS = sInfo ? +(sInfo.all_time_qty / totalHistoricalSalesDays).toFixed(2) : 0;
+      item.periodADS = rawGlobalADS;
       item.totalADS = Math.max(rawGlobalADS, historicalGlobalADS);
 
       // An item is "Must-Have / Tidak Boleh Kosong" if it's Class A (or fast-moving >= 2 pcs/day)
@@ -907,10 +918,14 @@ class StockDatabase {
       });
     });
 
+    const sortedActiveDates = [...activeSalesDates].sort();
+
     return {
       stockDate: targetStockDate,
       salesDates: activeSalesDates,
-      salesDaysCount: numSalesDays,
+      salesDateStart: sortedActiveDates[0] || null,
+      salesDateEnd: sortedActiveDates[sortedActiveDates.length - 1] || null,
+      salesDaysCount: activeSalesDates.length,
       totalHistoricalSalesDays,
       historySpanDays,
       totalItemsCount: Object.keys(itemsMap).length,
