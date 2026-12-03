@@ -2765,13 +2765,15 @@ document.addEventListener('DOMContentLoaded', () => {
     const query = (document.getElementById('po-outlet-modal-search')?.value || '').toLowerCase().trim();
     const filterVal = document.getElementById('po-outlet-modal-filter')?.value || 'ALL';
 
-    const filtered = list.filter(o => {
+    const filteredRaw = list.filter(o => {
       if (query && !o.outlet.toLowerCase().includes(query)) return false;
       if (filterVal === 'SOLD' && o.sold <= 0) return false;
       if (filterVal === 'HAS_STOCK' && o.stock <= 0) return false;
       if (filterVal === 'EMPTY' && o.stock > 0) return false;
       return true;
     });
+
+    const filtered = applyColumnSort(filteredRaw, 'po-outlet-modal-tbody');
 
     if (filtered.length === 0) {
       tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; padding: 24px; color: var(--text-muted);">Tidak ada cabang yang sesuai filter.</td></tr>`;
@@ -2912,7 +2914,38 @@ document.addEventListener('DOMContentLoaded', () => {
     const btnCloseModalBottom = document.getElementById('btn-close-po-outlet-modal-bottom');
     const modalSearch = document.getElementById('po-outlet-modal-search');
     const modalFilter = document.getElementById('po-outlet-modal-filter');
+    const modalSort = document.getElementById('po-outlet-modal-sort');
     const btnExportModal = document.getElementById('btn-export-po-outlet');
+
+    initSortableTable('po-outlet-modal-tbody', () => {
+      if (modalSort) {
+        const st = columnSortState['po-outlet-modal-tbody'];
+        const val = st && st.key ? `${st.key}_${st.dir}` : 'DEFAULT';
+        const hasOpt = Array.from(modalSort.options).some(o => o.value === val);
+        modalSort.value = hasOpt ? val : 'DEFAULT';
+      }
+      renderPOOutletModalTable();
+    });
+
+    if (modalSort) {
+      modalSort.addEventListener('change', () => {
+        const val = modalSort.value;
+        const tbody = document.getElementById('po-outlet-modal-tbody');
+        const table = tbody ? tbody.closest('table') : null;
+        const headers = table ? Array.from(table.querySelectorAll('thead th[data-sort-key]')) : [];
+        headers.forEach(h => h.classList.remove('sort-asc', 'sort-desc'));
+
+        if (val === 'DEFAULT') {
+          columnSortState['po-outlet-modal-tbody'] = { key: null, dir: 'asc' };
+        } else {
+          const [key, dir] = val.split('_');
+          columnSortState['po-outlet-modal-tbody'] = { key, dir: dir || 'asc' };
+          const activeTh = headers.find(h => h.dataset.sortKey === key);
+          if (activeTh) activeTh.classList.add(dir === 'desc' ? 'sort-desc' : 'sort-asc');
+        }
+        renderPOOutletModalTable();
+      });
+    }
 
     if (btnCloseModal) btnCloseModal.addEventListener('click', closePOOutletModal);
     if (btnCloseModalBottom) btnCloseModalBottom.addEventListener('click', closePOOutletModal);
