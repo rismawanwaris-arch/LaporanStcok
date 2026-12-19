@@ -111,6 +111,9 @@ class StockDataParser {
       'SA SUKAASIH': 'SA',
       'SS (C)': 'SS',
       'SS SINDANG SARI': 'SS',
+      'TANIMULYA': 'TANIMULYA CELL',
+      'TANIMULYA (C)': 'TANIMULYA CELL',
+      'TANIMULYA CELL': 'TANIMULYA CELL',
       'PETSHOP': 'PETSHOP'
     };
 
@@ -188,7 +191,7 @@ class StockDataParser {
           // Translate to preferred normalized name
           const uniqueName = this.normalizeOutletName(rawName, outletCounts[rawName]);
 
-          currentOutletsInBlock.push(uniqueName);
+          currentOutletsInBlock.push({ name: uniqueName, colIndex: c });
 
           // Add to global outlets if not already present
           if (!result.allOutlets.includes(uniqueName)) {
@@ -226,29 +229,21 @@ class StockDataParser {
           result.allItems[itemCode] = itemName;
         }
 
-        // Fill in stock values for current block outlets
-        let colIndex = 2;
+        // Fill in stock values for current block outlets using exact header column index
         for (let o = 0; o < currentOutletsInBlock.length; o++) {
-          const outletName = currentOutletsInBlock[o];
+          const { name: outletName, colIndex } = currentOutletsInBlock[o];
           const stockStr = cells[colIndex] ? cells[colIndex].trim() : '0';
           // Extract number from e.g. "3 PCS" or "3.00"
           const stockVal = this.parseStockValue(stockStr);
           
           // Merge stocks if the outlet is repeated due to page wrapping
           if (merkObj.items[itemCode].stocks[outletName]) {
-            // Only update if current value is 0 or we want to add them.
-            // Note: repeated page wrap headers usually have no values or total row only.
-            // But if there are actual stock rows, merge them by adding or keeping the max.
-            // Since they are the same physical outlet, adding is correct if they are different items, 
-            // but if they are the same item on different wrapped pages, it's the same cell so they should be identical.
-            // Let's set it if not already set, or add them.
             if (stockVal > 0) {
               merkObj.items[itemCode].stocks[outletName] += stockVal;
             }
           } else {
             merkObj.items[itemCode].stocks[outletName] = stockVal;
           }
-          colIndex++;
         }
       }
     }
