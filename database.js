@@ -38,8 +38,11 @@ const OUTLET_NAME_MIGRATIONS = {
   'CL 4': 'CILENGKRANG 4',
   'BK6 PANGARITAN': 'BK 6 PANGARITAN',
   'BK7 NAGROG': 'BK 7 NAGROG',
-  'TANIMULYA': 'TANIMULYA CELL',
-  'TANIMULYA (C)': 'TANIMULYA CELL',
+  'TANIMULYA': 'Tanimulya Cell',
+  'TANIMULYA (C)': 'Tanimulya Cell',
+  'TANIMULYA CELL': 'Tanimulya Cell',
+  'Tanimulya': 'Tanimulya Cell',
+  'Tanimulya (C)': 'Tanimulya Cell',
 };
 
 class StockDatabase {

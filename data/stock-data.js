@@ -111,13 +111,16 @@ class StockDataParser {
       'SA SUKAASIH': 'SA',
       'SS (C)': 'SS',
       'SS SINDANG SARI': 'SS',
-      'TANIMULYA': 'TANIMULYA CELL',
-      'TANIMULYA (C)': 'TANIMULYA CELL',
-      'TANIMULYA CELL': 'TANIMULYA CELL',
+      'TANIMULYA': 'Tanimulya Cell',
+      'TANIMULYA (C)': 'Tanimulya Cell',
+      'TANIMULYA CELL': 'Tanimulya Cell',
       'PETSHOP': 'PETSHOP'
     };
 
-    return map[name] || name;
+    if (map[name]) return map[name];
+    const upperName = name.toUpperCase();
+    if (map[upperName]) return map[upperName];
+    return name;
   }
 
   /**
