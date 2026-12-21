@@ -4,6 +4,26 @@
  */
 
 class StockDataParser {
+  static customOutletMap = {};
+
+  /**
+   * Registers user-configured outlet alias rules (case-insensitive).
+   * @param {Object} rulesMap - { "rawName": "canonicalName", ... }
+   */
+  static setCustomOutletRules(rulesMap) {
+    const normalized = {};
+    if (rulesMap && typeof rulesMap === 'object') {
+      Object.entries(rulesMap).forEach(([raw, canonical]) => {
+        const r = String(raw || '').trim();
+        const c = String(canonical || '').trim();
+        if (r && c) {
+          normalized[r.toUpperCase()] = c;
+        }
+      });
+    }
+    this.customOutletMap = normalized;
+  }
+
   /**
    * Translates raw CSV outlet names to the user's preferred names.
    * @param {string} rawName - Raw outlet name from CSV
@@ -13,6 +33,13 @@ class StockDataParser {
   static normalizeOutletName(rawName, occurrence) {
     const name = rawName.trim();
     if (!name) return '';
+
+    const upperName = name.toUpperCase();
+
+    // 1. User-defined custom rules take highest priority
+    if (this.customOutletMap && this.customOutletMap[upperName]) {
+      return this.customOutletMap[upperName];
+    }
 
     // Handle CILENGKRA duplicate naming specifically
     if (name === 'CILENGKRA') {
@@ -118,7 +145,6 @@ class StockDataParser {
     };
 
     if (map[name]) return map[name];
-    const upperName = name.toUpperCase();
     if (map[upperName]) return map[upperName];
     return name;
   }

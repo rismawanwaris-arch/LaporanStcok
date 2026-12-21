@@ -57,7 +57,31 @@ class StockDatabase {
 
     this.db = new DatabaseSync(this.dbPath);
     this.initSchema();
-    this.migrateOutletNames();
+    const customAliases = this.getCustomOutletAliases();
+    StockDataParser.setCustomOutletRules(customAliases);
+    this.migrateOutletNames(customAliases);
+  }
+
+  getCustomOutletAliases() {
+    try {
+      const raw = this.getSetting('customOutletAliases', '{}');
+      const parsed = JSON.parse(raw);
+      return (parsed && typeof parsed === 'object') ? parsed : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  getDistinctOutlets() {
+    const rows = this.db.prepare(`
+      SELECT outlet FROM stock_records WHERE outlet IS NOT NULL AND outlet != ''
+      UNION
+      SELECT outlet FROM sales_records WHERE outlet IS NOT NULL AND outlet != ''
+      UNION
+      SELECT outlet FROM purchase_records WHERE outlet IS NOT NULL AND outlet != ''
+      ORDER BY outlet ASC
+    `).all();
+    return rows.map(r => r.outlet);
   }
 
   /**
@@ -67,14 +91,33 @@ class StockDatabase {
    * per-record tables and the raw_json snapshot each stock report keeps
    * (that's what the Matriks Stok Cabang tab renders from).
    */
-  migrateOutletNames() {
+  migrateOutletNames(extraMigrations = {}) {
+    const merged = { ...OUTLET_NAME_MIGRATIONS, ...(extraMigrations || {}) };
     const tables = ['stock_records', 'sales_records', 'purchase_records'];
     tables.forEach(table => {
-      Object.entries(OUTLET_NAME_MIGRATIONS).forEach(([raw, canonical]) => {
-        this.db.prepare(`UPDATE ${table} SET outlet = ? WHERE outlet = ?`).run(canonical, raw);
+      Object.entries(merged).forEach(([raw, canonical]) => {
+        if (!raw || !canonical || raw === canonical) return;
+        this.db.prepare(`UPDATE ${table} SET outlet = ? WHERE LOWER(outlet) = LOWER(?)`).run(canonical, raw);
       });
     });
-    this.migrateRawJsonOutletNames();
+    this.migrateRawJsonOutletNames(merged);
+  }
+
+  applyOutletAliasesToDatabase(aliasesMap) {
+    const merged = { ...OUTLET_NAME_MIGRATIONS, ...(aliasesMap || {}) };
+    let updatedStockRows = 0;
+    let updatedSalesRows = 0;
+    let updatedPurchaseRows = 0;
+
+    Object.entries(merged).forEach(([raw, canonical]) => {
+      if (!raw || !canonical || raw === canonical) return;
+      updatedStockRows += this.db.prepare(`UPDATE stock_records SET outlet = ? WHERE LOWER(outlet) = LOWER(?) AND outlet != ?`).run(canonical, raw, canonical).changes || 0;
+      updatedSalesRows += this.db.prepare(`UPDATE sales_records SET outlet = ? WHERE LOWER(outlet) = LOWER(?) AND outlet != ?`).run(canonical, raw, canonical).changes || 0;
+      updatedPurchaseRows += this.db.prepare(`UPDATE purchase_records SET outlet = ? WHERE LOWER(outlet) = LOWER(?) AND outlet != ?`).run(canonical, raw, canonical).changes || 0;
+    });
+
+    const updatedReports = this.migrateRawJsonOutletNames(merged);
+    return { updatedStockRows, updatedSalesRows, updatedPurchaseRows, updatedReports };
   }
 
   /**
@@ -82,8 +125,19 @@ class StockDatabase {
    * merks[].items[].stocks, allOutlets), merging stock quantities when a
    * rename collides with an already-canonical entry.
    */
-  migrateRawJsonOutletNames() {
+  migrateRawJsonOutletNames(extraMigrations = {}) {
+    const merged = { ...OUTLET_NAME_MIGRATIONS, ...(extraMigrations || {}) };
+    const upperLookup = {};
+    Object.entries(merged).forEach(([raw, canonical]) => {
+      if (raw && canonical) upperLookup[raw.trim().toUpperCase()] = canonical.trim();
+    });
+    const resolveOutlet = (o) => {
+      if (!o) return o;
+      return merged[o] || upperLookup[String(o).trim().toUpperCase()] || o;
+    };
+
     const rows = this.db.prepare(`SELECT id, raw_json FROM reports`).all();
+    let updatedCount = 0;
     rows.forEach(row => {
       let data;
       try {
@@ -94,7 +148,7 @@ class StockDatabase {
 
       let changed = false;
       const renameList = (list) => {
-        const renamed = list.map(o => OUTLET_NAME_MIGRATIONS[o] || o);
+        const renamed = list.map(o => resolveOutlet(o));
         const deduped = [...new Set(renamed)];
         if (JSON.stringify(deduped) !== JSON.stringify(list)) changed = true;
         return deduped;
@@ -108,7 +162,7 @@ class StockDatabase {
           if (!item.stocks) return;
           const newStocks = {};
           Object.entries(item.stocks).forEach(([outlet, qty]) => {
-            const canonical = OUTLET_NAME_MIGRATIONS[outlet] || outlet;
+            const canonical = resolveOutlet(outlet);
             if (canonical !== outlet) changed = true;
             newStocks[canonical] = (newStocks[canonical] || 0) + qty;
           });
@@ -121,8 +175,10 @@ class StockDatabase {
 
       if (changed) {
         this.db.prepare(`UPDATE reports SET raw_json = ? WHERE id = ?`).run(JSON.stringify(data), row.id);
+        updatedCount++;
       }
     });
+    return updatedCount;
   }
 
   /**
@@ -1869,7 +1925,8 @@ class StockDatabase {
       minSenderKeepPcs: 5,   // default stok pajangan minimal wajib tinggal di cabang asal: 5 PCS
       maxTransferPct: 50,    // default maksimal % stok cabang asal yang boleh ditarik: 50%
       targetDays: 4,         // default target hari ketahanan cabang tujuan: 4 hari
-      categoryTransferRules: defaultCategoryRules
+      categoryTransferRules: defaultCategoryRules,
+      customOutletAliases: {}
     };
     rows.forEach(r => {
       if (r.key === 'categoryTransferRules') {
@@ -1877,6 +1934,15 @@ class StockDatabase {
           const parsed = JSON.parse(r.value);
           if (parsed && typeof parsed === 'object') {
             map.categoryTransferRules = { ...defaultCategoryRules, ...parsed };
+          }
+        } catch (_) {}
+        return;
+      }
+      if (r.key === 'customOutletAliases') {
+        try {
+          const parsed = JSON.parse(r.value);
+          if (parsed && typeof parsed === 'object') {
+            map.customOutletAliases = parsed;
           }
         } catch (_) {}
         return;

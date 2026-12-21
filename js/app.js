@@ -1309,6 +1309,133 @@ document.addEventListener('DOMContentLoaded', () => {
         }
       });
     }
+
+    // Outlet Alias / Parsing Controls
+    const btnAddAlias = document.getElementById('btn-add-outlet-alias');
+    const btnSaveAliases = document.getElementById('btn-save-outlet-aliases');
+    const aliasesTbody = document.getElementById('outlet-aliases-tbody');
+
+    if (btnAddAlias) {
+      btnAddAlias.addEventListener('click', () => {
+        const rawInput = document.getElementById('input-alias-raw');
+        const targetInput = document.getElementById('input-alias-target');
+        const raw = (rawInput?.value || '').trim();
+        const target = (targetInput?.value || '').trim();
+
+        if (!raw || !target) {
+          alert('Mohon isi kedua kolom: Nama di File dan Nama Cabang Resmi.');
+          return;
+        }
+        if (raw.toLowerCase() === target.toLowerCase()) {
+          alert('Nama asli dan nama tujuan tidak boleh sama persis.');
+          return;
+        }
+
+        // Remove case-insensitive duplicates if any
+        Object.keys(customOutletAliasesState).forEach(k => {
+          if (k.toLowerCase() === raw.toLowerCase()) delete customOutletAliasesState[k];
+        });
+        customOutletAliasesState[raw] = target;
+
+        if (rawInput) rawInput.value = '';
+        if (targetInput) targetInput.value = '';
+        renderOutletAliasesTable();
+      });
+    }
+
+    if (aliasesTbody && !aliasesTbody.dataset.wired) {
+      aliasesTbody.dataset.wired = 'true';
+      aliasesTbody.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-action="remove-outlet-alias"]');
+        if (btn) {
+          const key = btn.getAttribute('data-key');
+          if (key && customOutletAliasesState[key] !== undefined) {
+            delete customOutletAliasesState[key];
+            renderOutletAliasesTable();
+          }
+        }
+      });
+    }
+
+    if (btnSaveAliases) {
+      btnSaveAliases.addEventListener('click', async () => {
+        const feedbackEl = document.getElementById('outlet-aliases-feedback');
+        btnSaveAliases.disabled = true;
+        btnSaveAliases.innerHTML = '<i data-lucide="loader-2" class="spin"></i> Menyimpan &amp; Menggabungkan...';
+        if (window.lucide) lucide.createIcons();
+
+        try {
+          const res = await fetch('/api/settings', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ customOutletAliases: customOutletAliasesState })
+          });
+          const json = await res.json();
+          if (res.ok && json.success) {
+            customOutletAliasesState = json.settings?.customOutletAliases || {};
+            if (window.StockDataParser && typeof window.StockDataParser.setCustomOutletRules === 'function') {
+              window.StockDataParser.setCustomOutletRules(customOutletAliasesState);
+            }
+            populateOutletAliasDatalist(json.distinctOutlets || []);
+            renderOutletAliasesTable();
+
+            const r = json.aliasApplyResult || {};
+            const summary = `(${r.updatedStockRows || 0} baris stok, ${r.updatedSalesRows || 0} baris jual, ${r.updatedPurchaseRows || 0} baris beli, ${r.updatedReports || 0} laporan digabung)`;
+            if (feedbackEl) {
+              feedbackEl.style.display = 'block';
+              feedbackEl.style.color = 'var(--status-success)';
+              feedbackEl.textContent = `✓ Aturan parsing tersimpan & diterapkan ke database! ${summary}`;
+              setTimeout(() => { feedbackEl.style.display = 'none'; }, 7000);
+            }
+
+            // Refresh active data views so merged outlet shows up immediately
+            if (appState.currentDate && typeof loadStockByDate === 'function') loadStockByDate(appState.currentDate);
+            if (typeof loadPOData === 'function') loadPOData();
+            if (typeof loadRebalanceData === 'function') loadRebalanceData();
+            if (typeof loadOutletPerformanceData === 'function') loadOutletPerformanceData();
+          } else {
+            alert(json.message || 'Gagal menyimpan aturan parsing.');
+          }
+        } catch (err) {
+          alert('Gagal menyimpan aturan parsing: ' + err.message);
+        } finally {
+          btnSaveAliases.disabled = false;
+          btnSaveAliases.innerHTML = '<i data-lucide="save"></i> Simpan &amp; Terapkan ke Database';
+          if (window.lucide) lucide.createIcons();
+        }
+      });
+    }
+  }
+
+  let customOutletAliasesState = {};
+
+  function populateOutletAliasDatalist(outlets) {
+    const dl = document.getElementById('datalist-db-outlets');
+    if (!dl) return;
+    dl.innerHTML = (outlets || []).map(o => `<option value="${escapeHtml(o)}"></option>`).join('');
+  }
+
+  function renderOutletAliasesTable() {
+    const tbody = document.getElementById('outlet-aliases-tbody');
+    if (!tbody) return;
+    const entries = Object.entries(customOutletAliasesState || {});
+    if (entries.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; padding: 18px; color: var(--text-muted);">Belum ada aturan parsing kustom.</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = entries.map(([raw, target], idx) => `
+      <tr>
+        <td style="text-align: center; color: var(--text-muted);">${idx + 1}</td>
+        <td style="font-weight: 700; color: var(--status-warning);">${escapeHtml(raw)}</td>
+        <td style="text-align: center; color: var(--accent-cyan); font-weight: 800;">&rarr;</td>
+        <td style="font-weight: 700; color: var(--status-success);">${escapeHtml(target)}</td>
+        <td style="text-align: center;">
+          <button type="button" class="btn btn-danger btn-sm" data-action="remove-outlet-alias" data-key="${escapeHtml(raw)}" style="padding: 3px 8px; font-size: 11px;">
+            Hapus
+          </button>
+        </td>
+      </tr>
+    `).join('');
   }
 
   // Loads stats + report history for the "Kelola Database" tab (lazy-loaded on tab click)
@@ -1368,6 +1495,14 @@ document.addEventListener('DOMContentLoaded', () => {
           if (inputMaxPct && json.settings.maxTransferPct !== undefined) {
             inputMaxPct.value = json.settings.maxTransferPct;
           }
+          customOutletAliasesState = (json.settings.customOutletAliases && typeof json.settings.customOutletAliases === 'object')
+            ? { ...json.settings.customOutletAliases }
+            : {};
+          if (window.StockDataParser && typeof window.StockDataParser.setCustomOutletRules === 'function') {
+            window.StockDataParser.setCustomOutletRules(customOutletAliasesState);
+          }
+          populateOutletAliasDatalist(json.distinctOutlets || []);
+          renderOutletAliasesTable();
         }
       }
     } catch (e) {

@@ -289,7 +289,8 @@ const server = http.createServer((req, res) => {
     try {
       const settings = db.getAllSettings();
       const availableItemGroups = db.getDistinctItemGroups();
-      return sendJson(req, res, 200, { success: true, settings, availableItemGroups });
+      const distinctOutlets = db.getDistinctOutlets();
+      return sendJson(req, res, 200, { success: true, settings, availableItemGroups, distinctOutlets });
     } catch (err) {
       return sendJson(req, res, 500, { success: false, message: err.message });
     }
@@ -350,11 +351,27 @@ const server = http.createServer((req, res) => {
           });
           db.setSetting('categoryTransferRules', JSON.stringify(cleaned));
         }
+        let aliasApplyResult = null;
+        if (payload.customOutletAliases !== undefined && typeof payload.customOutletAliases === 'object' && payload.customOutletAliases !== null) {
+          const cleanedAliases = {};
+          Object.entries(payload.customOutletAliases).forEach(([raw, canonical]) => {
+            const r = String(raw || '').trim();
+            const c = String(canonical || '').trim();
+            if (r && c && r !== c) {
+              cleanedAliases[r] = c;
+            }
+          });
+          db.setSetting('customOutletAliases', JSON.stringify(cleanedAliases));
+          StockDataParser.setCustomOutletRules(cleanedAliases);
+          aliasApplyResult = db.applyOutletAliasesToDatabase(cleanedAliases);
+        }
         const updated = db.getAllSettings();
         return sendJson(req, res, 200, {
           success: true,
           settings: updated,
           availableItemGroups: db.getDistinctItemGroups(),
+          distinctOutlets: db.getDistinctOutlets(),
+          aliasApplyResult,
           message: 'Pengaturan berhasil disimpan!'
         });
       } catch (err) {
