@@ -748,6 +748,15 @@ const server = http.createServer((req, res) => {
     }
   }
 
+  if (req.method === 'GET' && pathname === '/api/analytics/deadstock') {
+    try {
+      const data = db.getDeadstockAnalysis();
+      return sendJson(req, res, 200, { success: true, data });
+    } catch (err) {
+      return sendJson(req, res, 500, { success: false, message: err.message });
+    }
+  }
+
   if (req.method === 'GET' && pathname === '/api/analytics/outlet-performance') {
     try {
       const days = Math.min(180, Math.max(1, parseInt(parsedUrl.searchParams.get('days') || '30', 10)));

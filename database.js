@@ -1352,6 +1352,165 @@ class StockDatabase {
   }
 
   /**
+   * Dedicated Deadstock Analysis:
+   * Surfaces items with stock > 0 that have NEVER sold at all in database history
+   * (NEVER_SOLD) or have not sold beyond `deadStockDaysSetting` days (DEAD_STOCK),
+   * complete with per-branch stock breakdown and trapped capital valuation.
+   */
+  getDeadstockAnalysis() {
+    const latest = this.db.prepare(`SELECT report_date FROM reports ORDER BY report_date DESC LIMIT 1`).get();
+    if (!latest) {
+      return {
+        latestStockDate: null,
+        deadStockDaysSetting: 30,
+        items: [],
+        availableOutlets: [],
+        availableItemGroups: this.getDistinctItemGroups(),
+        worstOutlet: null
+      };
+    }
+    const latestStockDate = latest.report_date;
+    const itemGroupMap = this.getItemGroupByCode();
+    const deadStockDaysSetting = parseInt(this.getSetting('deadStockDays', '30'), 10) || 30;
+
+    const stockRows = this.db.prepare(`
+      SELECT merk, item_code, item_name, outlet, stock
+      FROM stock_records
+      WHERE report_date = ? AND stock > 0
+    `).all(latestStockDate);
+
+    const lastSaleMap = {};
+    this.db.prepare(`
+      SELECT item_code,
+             MAX(transaction_date) as last_sale_date,
+             SUM(qty) as all_time_sold,
+             AVG(CASE WHEN sell_price > 0 THEN sell_price ELSE NULL END) as avg_sell_price,
+             AVG(CASE WHEN cogs > 0 THEN cogs ELSE NULL END) as avg_cogs
+      FROM sales_records
+      GROUP BY item_code
+    `).all().forEach(r => { lastSaleMap[r.item_code] = r; });
+
+    const purchaseInfoMap = {};
+    this.db.prepare(`
+      SELECT item_code,
+             MAX(purchase_date) as last_purchase_date,
+             AVG(CASE WHEN unit_price > 0 THEN unit_price ELSE NULL END) as avg_unit_cost,
+             SUM(qty) as total_purchased
+      FROM purchase_records
+      GROUP BY item_code
+    `).all().forEach(r => { purchaseInfoMap[r.item_code] = r; });
+
+    function daysBetween(a, b) {
+      if (!a || !b) return null;
+      const d1 = new Date(a + 'T00:00:00Z').getTime();
+      const d2 = new Date(b + 'T00:00:00Z').getTime();
+      return Math.round((d1 - d2) / 86400000);
+    }
+
+    const byItem = {};
+    stockRows.forEach(r => {
+      if (!byItem[r.item_code]) {
+        byItem[r.item_code] = {
+          code: r.item_code,
+          name: r.item_name,
+          merk: r.merk || '-',
+          totalStock: 0,
+          gdgStock: 0,
+          outletStock: 0,
+          outlets: []
+        };
+      }
+      const entry = byItem[r.item_code];
+      entry.totalStock += r.stock;
+      if (r.outlet === 'GDG') entry.gdgStock += r.stock;
+      else entry.outletStock += r.stock;
+      entry.outlets.push({ outlet: r.outlet, stock: r.stock });
+    });
+
+    const items = [];
+    const outletTotalsMap = {}; // outlet -> { outlet, totalPcs, skuCount }
+    const outletsSet = new Set();
+
+    Object.values(byItem).forEach(entry => {
+      const saleInfo = lastSaleMap[entry.code];
+      const purchInfo = purchaseInfoMap[entry.code];
+      const neverSold = !saleInfo || !saleInfo.last_sale_date;
+      const daysSinceLastSale = neverSold ? null : Math.max(0, daysBetween(latestStockDate, saleInfo.last_sale_date));
+      const purchaseAgeDays = (purchInfo && purchInfo.last_purchase_date)
+        ? Math.max(0, daysBetween(latestStockDate, purchInfo.last_purchase_date))
+        : null;
+      const isNewStock = neverSold && purchaseAgeDays !== null && purchaseAgeDays <= deadStockDaysSetting;
+
+      let deadstockType = null;
+      if (neverSold && !isNewStock) deadstockType = 'NEVER_SOLD';
+      else if (neverSold && isNewStock) deadstockType = 'NEW_UNSOLD';
+      else if (!neverSold && daysSinceLastSale > deadStockDaysSetting) deadstockType = 'DEAD_STOCK';
+
+      if (!deadstockType) return;
+
+      const avgSellPrice = saleInfo && saleInfo.avg_sell_price ? saleInfo.avg_sell_price : 0;
+      const unitCost = (purchInfo && purchInfo.avg_unit_cost)
+        || (saleInfo && saleInfo.avg_cogs)
+        || avgSellPrice
+        || 0;
+      const estimatedValue = Math.round(entry.totalStock * unitCost);
+      const isDiscontinue = /\bdiscontinue\b|\(discontinue\)/i.test(entry.name || '');
+      const expiryInfo = extractExpiryFromName(entry.name || '');
+
+      entry.outlets.sort((a, b) => b.stock - a.stock);
+      entry.outlets.forEach(o => {
+        outletsSet.add(o.outlet);
+        if (deadstockType !== 'NEW_UNSOLD') {
+          if (!outletTotalsMap[o.outlet]) outletTotalsMap[o.outlet] = { outlet: o.outlet, totalPcs: 0, skuCount: 0 };
+          outletTotalsMap[o.outlet].totalPcs += o.stock;
+          outletTotalsMap[o.outlet].skuCount += 1;
+        }
+      });
+
+      items.push({
+        code: entry.code,
+        name: entry.name,
+        merk: entry.merk,
+        itemGroup: itemGroupMap[entry.code] || 'LAINNYA',
+        deadstockType,
+        isNewStock,
+        isDiscontinue,
+        expiryDate: expiryInfo ? expiryInfo.isoDate : null,
+        totalStock: entry.totalStock,
+        gdgStock: entry.gdgStock,
+        outletStock: entry.outletStock,
+        outletsCount: entry.outlets.length,
+        outlets: entry.outlets,
+        topOutlets: entry.outlets.slice(0, 3),
+        lastSaleDate: neverSold ? null : saleInfo.last_sale_date,
+        allTimeSold: saleInfo ? (saleInfo.all_time_sold || 0) : 0,
+        lastPurchaseDate: purchInfo ? purchInfo.last_purchase_date : null,
+        agingDays: neverSold ? purchaseAgeDays : daysSinceLastSale,
+        unitCost: Math.round(unitCost),
+        estimatedValue
+      });
+    });
+
+    const typeRank = { NEVER_SOLD: 0, DEAD_STOCK: 1, NEW_UNSOLD: 2 };
+    items.sort((a, b) => {
+      if (typeRank[a.deadstockType] !== typeRank[b.deadstockType]) return typeRank[a.deadstockType] - typeRank[b.deadstockType];
+      if (b.estimatedValue !== a.estimatedValue) return b.estimatedValue - a.estimatedValue;
+      return b.totalStock - a.totalStock;
+    });
+
+    const outletSummary = Object.values(outletTotalsMap).sort((a, b) => b.totalPcs - a.totalPcs);
+
+    return {
+      latestStockDate,
+      deadStockDaysSetting,
+      items,
+      availableOutlets: Array.from(outletsSet).sort(),
+      availableItemGroups: this.getDistinctItemGroups(),
+      worstOutlet: outletSummary[0] || null
+    };
+  }
+
+  /**
    * Ranks outlets by sales performance over a window, cross-referenced with
    * current stock levels and how often their assortment was out of stock in
    * the same window — surfaces both top performers and branches needing help.

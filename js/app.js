@@ -90,6 +90,7 @@ document.addEventListener('DOMContentLoaded', () => {
     setupPOControls();
     setupStockoutControls();
     setupABCControls();
+    setupDeadstockControls();
     setupOutletPerformanceControls();
     setupVendorAnalysisControls();
     setupTrendAnalysisControls();
@@ -1615,6 +1616,7 @@ document.addEventListener('DOMContentLoaded', () => {
       'po-planner': 'Rencana Belanja (PO)',
       'stockout-history': 'Riwayat Stockout',
       'abc-aging': 'ABC & Aging Stok',
+      'deadstock-analysis': 'Analisa Deadstock',
       'outlet-performance': 'Performa Cabang',
       'vendor-analysis': 'Supplier / Vendor',
       'trend-analysis': 'Tren Periode',
@@ -1658,6 +1660,8 @@ document.addEventListener('DOMContentLoaded', () => {
           loadStockoutHistoryData();
         } else if (targetTab === 'abc-aging') {
           loadABCAgingData();
+        } else if (targetTab === 'deadstock-analysis') {
+          loadDeadstockAnalysisData();
         } else if (targetTab === 'outlet-performance') {
           loadOutletPerformanceData();
         } else if (targetTab === 'vendor-analysis') {
@@ -4983,6 +4987,241 @@ document.addEventListener('DOMContentLoaded', () => {
         const wb = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(wb, ws, 'Masa_Tenggang');
         XLSX.writeFile(wb, `Pengingat_MT_Expired_${mtExpiryData.today || 'Aktif'}.xlsx`);
+      });
+    }
+  }
+
+  // ============================================================
+  // TAB 6B: ANALISA DEADSTOCK (BARANG TIDAK PERNAH TERJUAL)
+  // ============================================================
+  let deadstockData = null;
+
+  async function loadDeadstockAnalysisData() {
+    const tableBody = document.getElementById('ds-table-body');
+    if (!tableBody) return;
+
+    try {
+      tableBody.innerHTML = `<tr><td colspan="11" style="text-align: center; padding: 40px; color: var(--text-muted);"><i data-lucide="loader-2" class="spin"></i> Memuat analisa deadstock...</td></tr>`;
+      if (window.lucide) lucide.createIcons();
+
+      const res = await fetch('/api/analytics/deadstock');
+      const json = await res.json();
+      if (!json.success || !json.data) throw new Error(json.message || 'Gagal memuat analisa deadstock');
+
+      deadstockData = json.data;
+      const neverSoldCount = (deadstockData.items || []).filter(i => i.deadstockType === 'NEVER_SOLD').length;
+      const badge = document.getElementById('badge-never-sold-count');
+      if (badge) badge.textContent = neverSoldCount;
+
+      populateDeadstockFilters(deadstockData);
+      renderDeadstockTable();
+    } catch (err) {
+      console.error('Deadstock analysis load error:', err);
+      tableBody.innerHTML = `<tr><td colspan="11" style="text-align: center; padding: 40px; color: var(--status-danger);">Gagal memuat analisa deadstock: ${err.message}</td></tr>`;
+    }
+  }
+
+  function populateDeadstockFilters(data) {
+    const outletSelect = document.getElementById('ds-outlet-filter');
+    if (outletSelect) {
+      const cur = outletSelect.value;
+      const outlets = data.availableOutlets || [];
+      outletSelect.innerHTML = '<option value="ALL">-- Semua Cabang --</option>';
+      outlets.forEach(o => {
+        const opt = document.createElement('option');
+        opt.value = o;
+        opt.textContent = o;
+        outletSelect.appendChild(opt);
+      });
+      if (outlets.includes(cur)) outletSelect.value = cur;
+    }
+
+    const merkSelect = document.getElementById('ds-merk-filter');
+    if (merkSelect) {
+      const cur = merkSelect.value;
+      const merks = Array.from(new Set((data.items || []).map(i => i.merk).filter(Boolean))).sort();
+      merkSelect.innerHTML = '<option value="ALL">-- Semua Merk --</option>';
+      merks.forEach(m => {
+        const opt = document.createElement('option');
+        opt.value = m;
+        opt.textContent = m;
+        merkSelect.appendChild(opt);
+      });
+      if (merks.includes(cur)) merkSelect.value = cur;
+    }
+
+    populateCategoryFilter('ds-category-filter', data.availableItemGroups);
+  }
+
+  function getFilteredDeadstockItems() {
+    if (!deadstockData || !Array.isArray(deadstockData.items)) return [];
+    const typeFilter = document.getElementById('ds-type-filter')?.value || 'NEVER_SOLD';
+    const outletFilter = document.getElementById('ds-outlet-filter')?.value || 'ALL';
+    const merkFilter = document.getElementById('ds-merk-filter')?.value || 'ALL';
+    const catFilter = document.getElementById('ds-category-filter')?.value || 'ALL';
+    const hideDiscontinue = document.getElementById('ds-hide-discontinue')?.checked || false;
+    const query = (document.getElementById('ds-search-input')?.value || '').toLowerCase().trim();
+
+    let filtered = deadstockData.items.filter(item => {
+      if (hideDiscontinue && item.isDiscontinue) return false;
+      if (typeFilter === 'NEVER_SOLD' && item.deadstockType !== 'NEVER_SOLD') return false;
+      else if (typeFilter === 'ALL_DEAD' && item.deadstockType === 'NEW_UNSOLD') return false;
+      else if (typeFilter === 'DEAD_STOCK' && item.deadstockType !== 'DEAD_STOCK') return false;
+      else if (typeFilter === 'NEW_UNSOLD' && item.deadstockType !== 'NEW_UNSOLD') return false;
+
+      if (merkFilter !== 'ALL' && item.merk !== merkFilter) return false;
+      if (catFilter !== 'ALL' && item.itemGroup !== catFilter) return false;
+      if (outletFilter !== 'ALL') {
+        const hasOutlet = (item.outlets || []).some(o => o.outlet === outletFilter && o.stock > 0);
+        if (!hasOutlet) return false;
+      }
+      if (query && !item.name.toLowerCase().includes(query) && !item.code.toLowerCase().includes(query)) return false;
+      return true;
+    });
+
+    if (outletFilter !== 'ALL') {
+      filtered = filtered.map(item => {
+        const found = (item.outlets || []).find(o => o.outlet === outletFilter);
+        const branchStock = found ? found.stock : 0;
+        return {
+          ...item,
+          displayGdgStock: outletFilter === 'GDG' ? branchStock : 0,
+          displayOutletStock: outletFilter === 'GDG' ? 0 : branchStock,
+          displayTotalStock: branchStock,
+          displayValue: Math.round(branchStock * (item.unitCost || 0))
+        };
+      });
+    } else {
+      filtered = filtered.map(item => ({
+        ...item,
+        displayGdgStock: item.gdgStock,
+        displayOutletStock: item.outletStock,
+        displayTotalStock: item.totalStock,
+        displayValue: item.estimatedValue
+      }));
+    }
+
+    return applyColumnSort(filtered, 'ds-table-body');
+  }
+
+  function renderDeadstockTable() {
+    const tableBody = document.getElementById('ds-table-body');
+    if (!tableBody || !deadstockData) return;
+
+    const filtered = getFilteredDeadstockItems();
+    const totalPcs = filtered.reduce((s, i) => s + (i.displayTotalStock || 0), 0);
+    const totalValue = filtered.reduce((s, i) => s + (i.displayValue || 0), 0);
+
+    const statSku = document.getElementById('stat-ds-sku');
+    const statPcs = document.getElementById('stat-ds-pcs');
+    const statVal = document.getElementById('stat-ds-value');
+    const statWorst = document.getElementById('stat-ds-worst');
+
+    if (statSku) statSku.textContent = filtered.length.toLocaleString('id-ID');
+    if (statPcs) statPcs.textContent = `${totalPcs.toLocaleString('id-ID')} PCS`;
+    if (statVal) statVal.textContent = `Rp ${totalValue.toLocaleString('id-ID')}`;
+    if (statWorst) {
+      const w = deadstockData.worstOutlet;
+      statWorst.textContent = w ? `${w.outlet} (${w.totalPcs.toLocaleString('id-ID')} PCS)` : '-';
+    }
+
+    if (filtered.length === 0) {
+      tableBody.innerHTML = `<tr><td colspan="11" style="text-align: center; padding: 40px; color: var(--text-muted);">Tidak ada data deadstock yang sesuai filter.</td></tr>`;
+      return;
+    }
+
+    const rowsHtml = filtered.map((item, idx) => {
+      let badge = '';
+      if (item.deadstockType === 'NEVER_SOLD') {
+        badge = `<span class="status-badge badge-high-urgency" style="font-size: 10px;">⛔ NEVER SOLD</span>`;
+      } else if (item.deadstockType === 'DEAD_STOCK') {
+        badge = `<span class="status-badge badge-med-urgency" style="font-size: 10px;">💀 DEAD STOCK</span>`;
+      } else {
+        badge = `<span class="status-badge" style="background: rgba(6, 182, 212, 0.14); color: var(--accent-cyan); font-size: 10px;">🆕 STOK BARU</span>`;
+      }
+
+      const extraTags = [];
+      if (item.isDiscontinue) extraTags.push(`<span class="status-badge" style="background: rgba(148,163,184,0.16); color: var(--text-muted); font-size: 9.5px; padding: 1px 5px;">DISCONTINUE</span>`);
+      if (item.expiryDate) extraTags.push(`<span style="font-size: 10px; color: #f87171;">MT: ${formatDateDisplay(item.expiryDate)}</span>`);
+
+      const historyText = item.lastSaleDate
+        ? `Jual terakhir: <strong>${formatDateDisplay(item.lastSaleDate)}</strong> (${item.agingDays} hr lalu)`
+        : `<span style="color: #f87171; font-weight: 700;">Belum pernah terjual</span>${item.lastPurchaseDate ? `<div style="font-size: 10px; color: var(--text-muted);">Beli terakhir: ${formatDateDisplay(item.lastPurchaseDate)}</div>` : ''}`;
+
+      const holdersText = (item.topOutlets || []).map(o => `${escapeHtml(o.outlet)} (<strong>${o.stock}</strong>)`).join(', ') +
+        ((item.outletsCount || 0) > 3 ? ` <span style="color: var(--accent-cyan);">+${item.outletsCount - 3} cab</span>` : '');
+
+      return `
+        <tr>
+          <td style="text-align: center; color: var(--text-muted);">${idx + 1}</td>
+          <td style="font-family: monospace; font-size: 11.5px;">${escapeHtml(item.code)}</td>
+          <td>
+            <div style="font-weight: 700;">${escapeHtml(item.name)}</div>
+            ${extraTags.length ? `<div style="margin-top: 2px; display: flex; gap: 6px; flex-wrap: wrap;">${extraTags.join('')}</div>` : ''}
+          </td>
+          <td>
+            <div style="font-size: 11.5px; color: var(--accent-cyan);">${escapeHtml(item.merk || '-')}</div>
+            <div style="font-size: 10px; color: var(--text-muted);">${escapeHtml(item.itemGroup || '-')}</div>
+          </td>
+          <td style="text-align: right; font-weight: 700;">${(item.displayGdgStock || 0).toLocaleString('id-ID')}</td>
+          <td style="text-align: right; font-weight: 700;">${(item.displayOutletStock || 0).toLocaleString('id-ID')}</td>
+          <td style="text-align: right; font-weight: 800; color: var(--status-warning);">${(item.displayTotalStock || 0).toLocaleString('id-ID')}</td>
+          <td style="text-align: right; font-weight: 700;">Rp ${(item.displayValue || 0).toLocaleString('id-ID')}</td>
+          <td style="font-size: 11px;">${historyText}</td>
+          <td style="font-size: 10.5px; color: var(--text-secondary); max-width: 220px;">${holdersText || '-'}</td>
+          <td style="text-align: center;">${badge}</td>
+        </tr>
+      `;
+    }).join('');
+
+    tableBody.innerHTML = rowsHtml;
+  }
+
+  function setupDeadstockControls() {
+    const typeFilter = document.getElementById('ds-type-filter');
+    const outletFilter = document.getElementById('ds-outlet-filter');
+    const merkFilter = document.getElementById('ds-merk-filter');
+    const catFilter = document.getElementById('ds-category-filter');
+    const hideDiscontinueEl = document.getElementById('ds-hide-discontinue');
+    const searchInput = document.getElementById('ds-search-input');
+    const btnExport = document.getElementById('btn-export-ds');
+
+    initSortableTable('ds-table-body', renderDeadstockTable);
+
+    if (typeFilter) typeFilter.addEventListener('change', renderDeadstockTable);
+    if (outletFilter) outletFilter.addEventListener('change', renderDeadstockTable);
+    if (merkFilter) merkFilter.addEventListener('change', renderDeadstockTable);
+    if (catFilter) catFilter.addEventListener('change', renderDeadstockTable);
+    if (hideDiscontinueEl) hideDiscontinueEl.addEventListener('change', renderDeadstockTable);
+    if (searchInput) searchInput.addEventListener('input', renderDeadstockTable);
+
+    if (btnExport) {
+      btnExport.addEventListener('click', async () => {
+        const filtered = getFilteredDeadstockItems();
+        if (!filtered.length) {
+          alert('Tidak ada data deadstock untuk diekspor.');
+          return;
+        }
+        try { await ensureXLSX(); } catch (e) { alert('Pustaka ekspor Excel gagal dimuat.'); return; }
+        const rows = filtered.map((item, i) => ({
+          'No': i + 1,
+          'Kode Item': item.code,
+          'Nama Barang': item.name,
+          'Merk': item.merk,
+          'Kategori': item.itemGroup,
+          'Stok GDG': item.displayGdgStock,
+          'Stok Outlet': item.displayOutletStock,
+          'Total Stok (PCS)': item.displayTotalStock,
+          'Modal Tertahan (Rp)': item.displayValue,
+          'Terakhir Terjual': item.lastSaleDate || 'Belum Pernah Terjual',
+          'Beli Terakhir': item.lastPurchaseDate || '-',
+          'Status': item.deadstockType,
+          'Cabang Pemegang Stok': (item.outlets || []).map(o => `${o.outlet} (${o.stock})`).join(', ')
+        }));
+        const ws = XLSX.utils.json_to_sheet(rows);
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, ws, 'Analisa_Deadstock');
+        XLSX.writeFile(wb, `Analisa_Deadstock_${deadstockData.latestStockDate || 'Aktif'}.xlsx`);
       });
     }
   }

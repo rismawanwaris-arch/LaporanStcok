@@ -89,6 +89,11 @@
             <span class="nav-label">ABC & Aging Stok</span>
             <span class="tab-badge" id="badge-deadstock-count">0</span>
           </button>
+          <button class="sidebar-nav-item tab-btn" data-tab="deadstock-analysis" title="Analisa Deadstock (Barang Tidak Pernah Terjual)">
+            <i data-lucide="package-x"></i>
+            <span class="nav-label">Analisa Deadstock</span>
+            <span class="tab-badge" id="badge-never-sold-count">0</span>
+          </button>
           <button class="sidebar-nav-item tab-btn" data-tab="outlet-performance" title="Perbandingan Performa Cabang">
             <i data-lucide="trophy"></i>
             <span class="nav-label">Performa Cabang</span>
@@ -938,6 +943,136 @@
               <tr>
                 <td colspan="10" style="text-align: center; padding: 40px; color: var(--text-muted);">
                   Memuat analisa ABC & aging stok...
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <!-- ============================================================ -->
+    <!-- TAB 6B: ANALISA DEADSTOCK (BARANG TIDAK PERNAH TERJUAL)      -->
+    <!-- ============================================================ -->
+    <div id="tab-panel-deadstock-analysis" class="tab-panel">
+
+      <section class="dashboard-grid">
+        <div class="glass-panel summary-card glass-panel-interactive">
+          <div class="card-icon danger">
+            <i data-lucide="package-x"></i>
+          </div>
+          <div class="card-details">
+            <h3>SKU Belum Terjual</h3>
+            <div id="stat-ds-sku" class="card-value">0</div>
+          </div>
+        </div>
+
+        <div class="glass-panel summary-card glass-panel-interactive">
+          <div class="card-icon amber">
+            <i data-lucide="boxes"></i>
+          </div>
+          <div class="card-details">
+            <h3>Total Stok Mengendap</h3>
+            <div id="stat-ds-pcs" class="card-value">0 PCS</div>
+          </div>
+        </div>
+
+        <div class="glass-panel summary-card glass-panel-interactive">
+          <div class="card-icon purple">
+            <i data-lucide="wallet"></i>
+          </div>
+          <div class="card-details">
+            <h3>Estimasi Modal Tertahan</h3>
+            <div id="stat-ds-value" class="card-value">Rp 0</div>
+          </div>
+        </div>
+
+        <div class="glass-panel summary-card glass-panel-interactive">
+          <div class="card-icon cyan">
+            <i data-lucide="store"></i>
+          </div>
+          <div class="card-details">
+            <h3>Cabang Deadstock Terbanyak</h3>
+            <div id="stat-ds-worst" class="card-value" style="font-size: 15px;">-</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="glass-panel filter-bar" style="flex-wrap: wrap; row-gap: 10px;">
+        <div class="filter-group">
+          <label for="ds-type-filter"><i data-lucide="filter" style="width: 16px; height: 16px; display: inline;"></i> Jenis:</label>
+          <select id="ds-type-filter">
+            <option value="NEVER_SOLD" selected>⛔ Belum Pernah Terjual Sama Sekali</option>
+            <option value="ALL_DEAD">Semua Deadstock (Never Sold + Lama Tak Laku)</option>
+            <option value="DEAD_STOCK">💀 Lama Tidak Laku (&gt; Batas Hari)</option>
+            <option value="NEW_UNSOLD">🆕 Stok Baru Belum Terjual</option>
+          </select>
+        </div>
+
+        <div class="filter-group">
+          <label for="ds-outlet-filter"><i data-lucide="store" style="width: 16px; height: 16px; display: inline;"></i> Cabang:</label>
+          <select id="ds-outlet-filter">
+            <option value="ALL">-- Semua Cabang --</option>
+          </select>
+        </div>
+
+        <div class="filter-group">
+          <label for="ds-merk-filter"><i data-lucide="layers" style="width: 16px; height: 16px; display: inline;"></i> Merk:</label>
+          <select id="ds-merk-filter">
+            <option value="ALL">-- Semua Merk --</option>
+          </select>
+        </div>
+
+        <div class="filter-group">
+          <label for="ds-category-filter"><i data-lucide="tag" style="width: 16px; height: 16px; display: inline;"></i> Kategori:</label>
+          <select id="ds-category-filter">
+            <option value="ALL">-- Semua Kategori --</option>
+          </select>
+        </div>
+
+        <div class="filter-group">
+          <div class="search-wrapper">
+            <i data-lucide="search"></i>
+            <input type="text" id="ds-search-input" placeholder="Cari nama barang atau kode...">
+          </div>
+        </div>
+
+        <div class="filter-group">
+          <label style="display: inline-flex; align-items: center; gap: 5px; cursor: pointer; font-size: 11.5px; color: var(--text-secondary);">
+            <input type="checkbox" id="ds-hide-discontinue">
+            <span>Sembunyikan Discontinue</span>
+          </label>
+        </div>
+
+        <div class="filter-group" style="margin-left: auto;">
+          <button id="btn-export-ds" class="btn btn-success">
+            <i data-lucide="file-spreadsheet"></i> Ekspor Deadstock (XLSX)
+          </button>
+        </div>
+      </section>
+
+      <section class="table-section">
+        <div class="data-table-container">
+          <table class="analytics-table" id="ds-table">
+            <thead>
+              <tr>
+                <th style="width: 42px; text-align: center;">No</th>
+                <th data-sort-key="code">Kode</th>
+                <th data-sort-key="name">Nama Barang</th>
+                <th data-sort-key="merk">Merk / Kategori</th>
+                <th style="text-align: right;" data-sort-key="gdgStock">Stok GDG</th>
+                <th style="text-align: right;" data-sort-key="outletStock">Stok Outlet</th>
+                <th style="text-align: right;" data-sort-key="totalStock">Total Stok</th>
+                <th style="text-align: right;" data-sort-key="estimatedValue">Modal Tertahan</th>
+                <th data-sort-key="lastSaleDate">Riwayat Jual / Beli</th>
+                <th>Cabang Pemegang Stok</th>
+                <th style="text-align: center;" data-sort-key="deadstockType">Status</th>
+              </tr>
+            </thead>
+            <tbody id="ds-table-body">
+              <tr>
+                <td colspan="11" style="text-align: center; padding: 40px; color: var(--text-muted);">
+                  Memuat analisa deadstock...
                 </td>
               </tr>
             </tbody>
@@ -2013,7 +2148,7 @@
   <script defer src="js/stock-analytics.js?v=3.11"></script>
   <script defer src="js/outlet-sorter.js?v=3.11"></script>
   <script defer src="js/inventory-rebalancer.js?v=3.11"></script>
-  <script defer src="js/app.js?v=3.12"></script>
+  <script defer src="js/app.js?v=3.13"></script>
 
   <!-- Auto-initialize lucide icons. Deferred scripts above only finish
        running right before DOMContentLoaded, so `lucide` isn't guaranteed to
