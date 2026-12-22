@@ -273,6 +273,19 @@ class InventoryRebalancer {
    * @param {Object} [options]
    * @returns {Array<Object>} List of PO suggestions
    */
+  static extractExpiryFromName(itemName) {
+    if (!itemName || typeof itemName !== 'string') return null;
+    const m = itemName.match(/(?:^|[\s(])(\d{2})[\/\-](\d{2})[\/\-](20\d{2}|2[4-9]|3[0-5])(?=$|[\s)])/);
+    if (!m) return null;
+    const dd = parseInt(m[1], 10);
+    const mm = parseInt(m[2], 10);
+    const yyyy = m[3].length === 2 ? 2000 + parseInt(m[3], 10) : parseInt(m[3], 10);
+    if (dd < 1 || dd > 31 || mm < 1 || mm > 12) return null;
+    const dt = new Date(Date.UTC(yyyy, mm - 1, dd));
+    if (dt.getUTCFullYear() !== yyyy || dt.getUTCMonth() !== mm - 1 || dt.getUTCDate() !== dd) return null;
+    return `${yyyy}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+  }
+
   static generatePOSuggestions(integratedData, options = {}) {
     const leadTimeDays = options.leadTimeDays || 2;    // Delivery time from distributor (biasanya 1-2 hari)
     const safetyDays = options.safetyDays || 2;        // Buffer stock days (2 hari buffer)
@@ -285,13 +298,19 @@ class InventoryRebalancer {
     const minSenderKeepPcs = Math.max(1, parseInt(settings.minSenderKeepPcs ?? 5, 10) || 5);
     const maxTransferPct = Math.min(90, Math.max(10, parseInt(settings.maxTransferPct ?? 50, 10) || 50));
     const minKeepRatio = (100 - maxTransferPct) / 100;
+    const todayMs = new Date(new Date().toISOString().split('T')[0] + 'T00:00:00Z').getTime();
 
     Object.values(integratedData.items).forEach(item => {
       const globalADS = item.totalADS || 0;
       const totalSold = item.totalSold || 0;
       const isDiscontinue = /\bdiscontinue\b|\(discontinue\)/i.test(item.name || '');
+      const expiryDate = InventoryRebalancer.extractExpiryFromName(item.name || '');
+      const daysToExpiry = expiryDate
+        ? Math.round((new Date(expiryDate + 'T00:00:00Z').getTime() - todayMs) / 86400000)
+        : null;
+      const isExpired = daysToExpiry !== null && daysToExpiry < 0;
 
-      if (!includeAll && (globalADS <= 0 || isDiscontinue)) return;
+      if (!includeAll && (globalADS <= 0 || isDiscontinue || isExpired)) return;
 
       const globalStock = item.totalStock || 0;
       const gdgStock = item.gdgStock || 0;
@@ -330,7 +349,7 @@ class InventoryRebalancer {
       const unfulfilledDeficit = Math.max(0, criticalBranchDeficit - transferableSupply);
       const needsNetworkReorder = globalADS > 0 && globalStock <= reorderPoint;
       const needsBranchRescueOrder = globalADS > 0 && unfulfilledDeficit >= 3 && emptyBranchesCount >= 2 && (item.isMustHave || globalADS >= 1);
-      const needsPO = !isDiscontinue && (needsNetworkReorder || needsBranchRescueOrder);
+      const needsPO = !isDiscontinue && !isExpired && (needsNetworkReorder || needsBranchRescueOrder);
 
       let suggestedQty = 0;
       if (needsPO) {
@@ -353,6 +372,9 @@ class InventoryRebalancer {
       if (isDiscontinue) {
         poStatus = 'DISCONTINUE';
         urgency = 'NONE';
+      } else if (isExpired) {
+        poStatus = 'EXPIRED';
+        urgency = 'NONE';
       } else if (suggestedQty > 0 && isHighUrgency) {
         poStatus = 'URGENT';
         urgency = 'HIGH';
@@ -364,11 +386,13 @@ class InventoryRebalancer {
         urgency = 'NONE';
       }
 
-      const poReason = needsNetworkReorder
-        ? `Stok jaringan (${globalStock} PCS) di bawah titik pesan (${reorderPoint} PCS)`
-        : (needsBranchRescueOrder
-          ? `Stok GDG habis & ${emptyBranchesCount} cabang kosong (defisit ${unfulfilledDeficit} PCS tidak tertutupi transfer)`
-          : (isDiscontinue ? 'Produk discontinue' : (totalSold > 0 ? 'Stok jaringan masih mencukupi' : 'Belum ada penjualan pada periode ini')));
+      const poReason = isExpired
+        ? `SKU sudah melewati Masa Tenggang (${expiryDate}) — jika masih dibutuhkan, order SKU dengan MT baru`
+        : (needsNetworkReorder
+          ? `Stok jaringan (${globalStock} PCS) di bawah titik pesan (${reorderPoint} PCS)`
+          : (needsBranchRescueOrder
+            ? `Stok GDG habis & ${emptyBranchesCount} cabang kosong (defisit ${unfulfilledDeficit} PCS tidak tertutupi transfer)`
+            : (isDiscontinue ? 'Produk discontinue' : (totalSold > 0 ? 'Stok jaringan masih mencukupi' : 'Belum ada penjualan pada periode ini'))));
 
       // Build per-outlet breakdown for all outlets when includeAll is enabled
       let outletBreakdown = undefined;
@@ -400,6 +424,9 @@ class InventoryRebalancer {
         itemGroup: item.itemGroup,
         isMustHave: !!item.isMustHave,
         isDiscontinue,
+        isExpired,
+        expiryDate,
+        daysToExpiry,
         abcClass: item.abcClass || '-',
         totalSold,
         globalStock,
@@ -425,7 +452,7 @@ class InventoryRebalancer {
     });
 
     // Sort: URGENT -> NEED_PO -> SAFE -> NO_SALES -> DISCONTINUE; then by totalSold DESC
-    const statusOrder = { URGENT: 0, NEED_PO: 1, SAFE: 2, NO_SALES: 3, DISCONTINUE: 4 };
+    const statusOrder = { URGENT: 0, NEED_PO: 1, SAFE: 2, NO_SALES: 3, EXPIRED: 4, DISCONTINUE: 5 };
     suggestions.sort((a, b) => {
       const oa = statusOrder[a.poStatus] ?? 9;
       const ob = statusOrder[b.poStatus] ?? 9;

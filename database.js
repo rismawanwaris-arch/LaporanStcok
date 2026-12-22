@@ -22,6 +22,27 @@ function normalizeOutletName(raw) {
 }
 
 /**
+ * Extracts Masa Tenggang (MT / Expiry Date) from item names like:
+ * "SP TELKOMSEL 3 GB SEGEL MT 12-12-26 P", "SP SMART 3 GB ON MT 01/08/26",
+ * "V. TELKOMSEL KOSONG 30/09/26", "SP ... (30/04/26) P".
+ * Strictly validates DD (1-31), MM (1-12), YY (24-35) / YYYY (2024-2035)
+ * so phone models like "IPHONE 7/8" or "REALME 5/5I" never match.
+ */
+function extractExpiryFromName(itemName) {
+  if (!itemName || typeof itemName !== 'string') return null;
+  const m = itemName.match(/(?:^|[\s(])(\d{2})[\/\-](\d{2})[\/\-](20\d{2}|2[4-9]|3[0-5])(?=$|[\s)])/);
+  if (!m) return null;
+  const dd = parseInt(m[1], 10);
+  const mm = parseInt(m[2], 10);
+  const yyyy = m[3].length === 2 ? 2000 + parseInt(m[3], 10) : parseInt(m[3], 10);
+  if (dd < 1 || dd > 31 || mm < 1 || mm > 12) return null;
+  const dt = new Date(Date.UTC(yyyy, mm - 1, dd));
+  if (dt.getUTCFullYear() !== yyyy || dt.getUTCMonth() !== mm - 1 || dt.getUTCDate() !== dd) return null;
+  const isoDate = `${yyyy}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+  return { isoDate, rawDate: `${m[1]}/${m[2]}/${m[3]}` };
+}
+
+/**
  * Outlet-name corrections added to StockDataParser's map after some reports
  * had already been uploaded under the old spelling (Bee Accounting's stock
  * export uses "CL 1"-"CL 4" for the Cilengkrang branches while the
@@ -1925,6 +1946,7 @@ class StockDatabase {
       minSenderKeepPcs: 5,   // default stok pajangan minimal wajib tinggal di cabang asal: 5 PCS
       maxTransferPct: 50,    // default maksimal % stok cabang asal yang boleh ditarik: 50%
       targetDays: 4,         // default target hari ketahanan cabang tujuan: 4 hari
+      mtWarningDays: 60,     // default batas hari pengingat Masa Tenggang (30/60/90 hari)
       categoryTransferRules: defaultCategoryRules,
       customOutletAliases: {}
     };
@@ -1951,6 +1973,124 @@ class StockDatabase {
       map[r.key] = isNaN(num) ? r.value : num;
     });
     return map;
+  }
+
+  /**
+   * Returns all items whose item_name contains an expiry/Masa Tenggang (MT) date
+   * that is already expired or within `warningDays` days from today.
+   */
+  getExpiringItems(stockDate, warningDaysOverride = null) {
+    const settings = this.getAllSettings();
+    const warningDays = warningDaysOverride !== null && !isNaN(warningDaysOverride)
+      ? Math.max(1, Math.min(365, parseInt(warningDaysOverride, 10)))
+      : (parseInt(settings.mtWarningDays, 10) || 60);
+
+    let targetStockDate = stockDate;
+    if (!targetStockDate) {
+      const latest = this.db.prepare(`SELECT report_date FROM reports ORDER BY report_date DESC LIMIT 1`).get();
+      if (latest) targetStockDate = latest.report_date;
+    }
+
+    const stockRows = targetStockDate
+      ? this.db.prepare(`
+          SELECT merk, item_code, item_name, outlet, stock
+          FROM stock_records
+          WHERE report_date = ?
+        `).all(targetStockDate)
+      : [];
+
+    // Also pull 7-day sales ADS for these items so user sees how fast they sell
+    const salesDates = this.db.prepare(`SELECT DISTINCT transaction_date FROM sales_records ORDER BY transaction_date DESC LIMIT 7`).all().map(r => r.transaction_date);
+    const numSalesDays = Math.max(1, salesDates.length);
+    const salesMap = {};
+    if (salesDates.length > 0) {
+      const ph = salesDates.map(() => '?').join(',');
+      this.db.prepare(`
+        SELECT item_code, SUM(qty) as total_sold
+        FROM sales_records
+        WHERE transaction_date IN (${ph})
+        GROUP BY item_code
+      `).all(...salesDates).forEach(r => {
+        salesMap[r.item_code] = r.total_sold || 0;
+      });
+    }
+
+    const itemsByCode = {};
+    stockRows.forEach(r => {
+      const expiry = extractExpiryFromName(r.item_name);
+      if (!expiry) return;
+      if (!itemsByCode[r.item_code]) {
+        itemsByCode[r.item_code] = {
+          itemCode: r.item_code,
+          itemName: r.item_name,
+          merk: r.merk || '-',
+          expiryDate: expiry.isoDate,
+          totalStock: 0,
+          gdgStock: 0,
+          outletStock: 0,
+          outlets: []
+        };
+      }
+      const qty = r.stock || 0;
+      itemsByCode[r.item_code].totalStock += qty;
+      if (r.outlet === 'GDG') {
+        itemsByCode[r.item_code].gdgStock += qty;
+      } else {
+        itemsByCode[r.item_code].outletStock += qty;
+      }
+      if (qty > 0) {
+        itemsByCode[r.item_code].outlets.push({ outlet: r.outlet, stock: qty });
+      }
+    });
+
+    const todayStr = new Date().toISOString().split('T')[0];
+    const todayMs = new Date(todayStr + 'T00:00:00Z').getTime();
+
+    const results = [];
+    Object.values(itemsByCode).forEach(item => {
+      const expMs = new Date(item.expiryDate + 'T00:00:00Z').getTime();
+      const daysRemaining = Math.round((expMs - todayMs) / 86400000);
+      if (daysRemaining > warningDays) return;
+
+      let mtStatus = 'WARNING';
+      if (daysRemaining < 0) mtStatus = 'EXPIRED';
+      else if (daysRemaining <= 30) mtStatus = 'CRITICAL';
+
+      item.outlets.sort((a, b) => b.stock - a.stock);
+      const totalSold7d = salesMap[item.itemCode] || 0;
+      const ads = +(totalSold7d / numSalesDays).toFixed(2);
+
+      results.push({
+        ...item,
+        daysRemaining,
+        mtStatus,
+        isExpired: daysRemaining < 0,
+        ads,
+        totalSold7d,
+        topOutlets: item.outlets.slice(0, 3)
+      });
+    });
+
+    results.sort((a, b) => {
+      if (a.daysRemaining !== b.daysRemaining) return a.daysRemaining - b.daysRemaining;
+      return b.totalStock - a.totalStock;
+    });
+
+    const withStock = results.filter(i => i.totalStock > 0);
+    return {
+      stockDate: targetStockDate,
+      today: todayStr,
+      warningDays,
+      summary: {
+        totalWithStock: withStock.length,
+        expiredWithStock: withStock.filter(i => i.mtStatus === 'EXPIRED').length,
+        criticalWithStock: withStock.filter(i => i.mtStatus === 'CRITICAL').length,
+        warningWithStock: withStock.filter(i => i.mtStatus === 'WARNING').length,
+        totalStockPcs: withStock.reduce((s, i) => s + i.totalStock, 0),
+        zeroStockCount: results.length - withStock.length
+      },
+      items: results
+    };
   }
 
   close() {

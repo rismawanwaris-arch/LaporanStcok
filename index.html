@@ -156,6 +156,9 @@
         </div>
 
         <div class="topbar-actions">
+          <button id="btn-topbar-mt-alert" type="button" class="btn btn-secondary" style="display: none; border-color: rgba(239, 68, 68, 0.45); background: rgba(239, 68, 68, 0.14); color: #fca5a5;" title="Lihat item yang Masa Tenggang (MT) sudah lewat atau mendekati habis">
+            <i data-lucide="clock-alert"></i> <span id="topbar-mt-alert-text">0 Item MT</span>
+          </button>
           <button id="btn-reset-order" class="btn btn-secondary" title="Kembalikan urutan outlet ke default">
             <i data-lucide="rotate-ccw"></i> <span>Reset Urutan Outlet</span>
           </button>
@@ -1384,6 +1387,21 @@
                 Misal <strong>50%</strong>: cabang asal maksimal melepas separuh stoknya, minimal 50% sisanya wajib tetap tinggal di cabang asal.
               </div>
             </div>
+
+            <div>
+              <label for="input-setting-mt-warning-days" style="display: block; font-size: 12px; font-weight: 600; color: var(--text-primary); margin-bottom: 6px;">
+                <i data-lucide="calendar-clock" style="width: 14px; height: 14px; display: inline; vertical-align: middle; color: #f87171;"></i>
+                Pengingat Masa Tenggang / Expired (Popup):
+              </label>
+              <select id="input-setting-mt-warning-days" class="filter-input" style="width: 100%; padding: 8px 12px; font-size: 13px; background: var(--input-bg); color: var(--text-primary);">
+                <option value="30">30 Hari Sebelum Kadaluarsa</option>
+                <option value="60" selected>60 Hari Sebelum Kadaluarsa (Disarankan)</option>
+                <option value="90">90 Hari Sebelum Kadaluarsa</option>
+              </select>
+              <div style="font-size: 11px; color: var(--text-muted); margin-top: 4px;">
+                Popup otomatis muncul saat masuk web untuk stok ber-MT yang sudah lewat atau sisa &le; hari pilihan ini.
+              </div>
+            </div>
           </div>
 
           <div style="margin-top: 14px; display: flex; justify-content: flex-end;">
@@ -1906,13 +1924,96 @@
     </div>
   </div>
 
+  <!-- ============================================================ -->
+  <!-- MODAL POPUP: PENGINGAT MASA TENGGANG / EXPIRED (MT ALERT)    -->
+  <!-- ============================================================ -->
+  <div id="mt-expiry-modal-backdrop" class="modal-backdrop" style="display: none;">
+    <div id="mt-expiry-modal" class="custom-modal glass-panel" style="width: 960px; max-width: 96vw; max-height: 92vh;" role="dialog" aria-modal="true" aria-labelledby="mt-expiry-modal-title">
+      <div class="modal-header">
+        <div>
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <h3 id="mt-expiry-modal-title" style="margin: 0; font-size: 16px; font-weight: 800; color: var(--text-primary); display: inline-flex; align-items: center; gap: 7px;">
+              <i data-lucide="clock-alert" style="width: 18px; height: 18px; color: #f87171;"></i>
+              <span>Pengingat Masa Tenggang (MT / Kadaluarsa)</span>
+            </h3>
+            <span id="mt-expiry-badge" class="status-badge badge-high-urgency" style="font-size: 11px;"></span>
+          </div>
+          <div id="mt-expiry-modal-subtitle" style="font-size: 11.5px; color: var(--text-secondary); margin-top: 3px;"></div>
+        </div>
+        <button id="btn-close-mt-expiry-modal" type="button" class="btn-icon-square" title="Tutup (Esc)">
+          <i data-lucide="x"></i>
+        </button>
+      </div>
+
+      <div class="modal-body" style="padding: 14px 18px;">
+        <!-- 3 Summary Cards -->
+        <div id="mt-expiry-summary-cards" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-bottom: 12px;"></div>
+
+        <!-- Filter Bar -->
+        <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px;">
+          <input type="text" id="mt-expiry-search" placeholder="Cari nama barang, kode, atau cabang..." style="flex: 1; min-width: 170px; padding: 6px 10px; font-size: 12px; border-radius: var(--radius-sm); border: 1px solid var(--panel-border); background: var(--input-bg); color: var(--text-primary);">
+
+          <select id="mt-expiry-period-select" title="Periode Pengingat (hari)" style="padding: 6px 10px; font-size: 12px; border-radius: var(--radius-sm); border: 1px solid var(--panel-border); background: var(--input-bg); color: var(--text-primary);">
+            <option value="30">Batas: &le; 30 Hari</option>
+            <option value="60">Batas: &le; 60 Hari</option>
+            <option value="90">Batas: &le; 90 Hari</option>
+          </select>
+
+          <select id="mt-expiry-status-filter" style="padding: 6px 10px; font-size: 12px; border-radius: var(--radius-sm); border: 1px solid var(--panel-border); background: var(--input-bg); color: var(--text-primary);">
+            <option value="ALL">Semua Status</option>
+            <option value="EXPIRED">💀 Sudah Expired</option>
+            <option value="CRITICAL">🔴 Kritis (&le; 30 Hari)</option>
+            <option value="WARNING">🟡 Waspada (&gt; 30 Hari)</option>
+          </select>
+
+          <label style="display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--text-secondary); cursor: pointer;">
+            <input type="checkbox" id="mt-expiry-show-zero">
+            <span>Tampilkan stok 0</span>
+          </label>
+
+          <button id="btn-export-mt-expiry" type="button" class="btn btn-success btn-sm" style="padding: 6px 10px; font-size: 11.5px;">
+            <i data-lucide="file-spreadsheet" style="width: 13px; height: 13px;"></i> Ekspor (XLSX)
+          </button>
+        </div>
+
+        <!-- Table -->
+        <div style="max-height: 46vh; overflow-y: auto; border: 1px solid var(--panel-border); border-radius: var(--radius-sm);">
+          <table class="analytics-table" style="font-size: 11.5px; width: 100%;">
+            <thead>
+              <tr>
+                <th style="width: 36px; text-align: center;">No</th>
+                <th>Kode &amp; Nama Produk</th>
+                <th>Merk</th>
+                <th style="text-align: center;">Tanggal MT</th>
+                <th style="text-align: center;">Sisa Waktu</th>
+                <th style="text-align: right;">GDG</th>
+                <th style="text-align: right;">Outlet</th>
+                <th style="text-align: right;">Total Stok</th>
+                <th>Cabang Pemegang Stok</th>
+                <th style="text-align: center; width: 95px;">Aksi</th>
+              </tr>
+            </thead>
+            <tbody id="mt-expiry-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="modal-footer" style="padding: 12px 18px; border-top: 1px solid var(--panel-border); display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
+        <span id="mt-expiry-footer-stats" style="font-size: 11.5px; color: var(--text-muted);"></span>
+        <button id="btn-close-mt-expiry-modal-bottom" type="button" class="btn btn-primary" style="padding: 6px 16px; font-size: 12px;">
+          Mengerti &amp; Tutup
+        </button>
+      </div>
+    </div>
+  </div>
+
   <!-- Load internal Javascript Modules (deferred: downloads overlap with
        HTML parsing/CDN scripts above, execution stays in this order) -->
-  <script defer src="data/stock-data.js?v=3.10"></script>
-  <script defer src="js/stock-analytics.js?v=3.7"></script>
-  <script defer src="js/outlet-sorter.js?v=3.7"></script>
-  <script defer src="js/inventory-rebalancer.js?v=3.7"></script>
-  <script defer src="js/app.js?v=3.10"></script>
+  <script defer src="data/stock-data.js?v=3.11"></script>
+  <script defer src="js/stock-analytics.js?v=3.11"></script>
+  <script defer src="js/outlet-sorter.js?v=3.11"></script>
+  <script defer src="js/inventory-rebalancer.js?v=3.11"></script>
+  <script defer src="js/app.js?v=3.11"></script>
 
   <!-- Auto-initialize lucide icons. Deferred scripts above only finish
        running right before DOMContentLoaded, so `lucide` isn't guaranteed to

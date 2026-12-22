@@ -94,11 +94,13 @@ document.addEventListener('DOMContentLoaded', () => {
     setupVendorAnalysisControls();
     setupTrendAnalysisControls();
     setupImportCenter();
+    setupMTExpiryControls();
 
     // Check backend API and database first, fallback to static CSV
     checkBackendAndLoad();
     loadItemGroupMap();
     loadSiteLabel();
+    loadMTExpiryAlert(true);
   }
 
   // Bandung and Cimahi run the exact same code as two separate deployments
@@ -1250,6 +1252,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const inputDeadStockDays = document.getElementById('input-setting-deadstock-days');
     const inputMinKeepPcs = document.getElementById('input-setting-min-keep-pcs');
     const inputMaxTransferPct = document.getElementById('input-setting-max-transfer-pct');
+    const inputMtWarningDays = document.getElementById('input-setting-mt-warning-days');
     const settingsFeedback = document.getElementById('settings-save-feedback');
 
     if (btnSaveSettings && inputDeadStockDays) {
@@ -1257,6 +1260,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const deadDays = parseInt(inputDeadStockDays.value, 10);
         const minKeepPcs = inputMinKeepPcs ? parseInt(inputMinKeepPcs.value, 10) : 5;
         const maxTransferPct = inputMaxTransferPct ? parseInt(inputMaxTransferPct.value, 10) : 50;
+        const mtWarningDays = inputMtWarningDays ? parseInt(inputMtWarningDays.value, 10) : 60;
 
         if (isNaN(deadDays) || deadDays < 1 || deadDays > 365) {
           alert('Harap masukkan angka batas hari antara 1 sampai 365.');
@@ -1282,7 +1286,8 @@ document.addEventListener('DOMContentLoaded', () => {
             body: JSON.stringify({
               deadStockDays: deadDays,
               minSenderKeepPcs: minKeepPcs,
-              maxTransferPct
+              maxTransferPct,
+              mtWarningDays
             })
           });
           const json = await res.json();
@@ -1290,13 +1295,14 @@ document.addEventListener('DOMContentLoaded', () => {
             if (settingsFeedback) {
               settingsFeedback.style.display = 'block';
               settingsFeedback.style.color = 'var(--status-success)';
-              settingsFeedback.textContent = `✓ Tersimpan: Dead Stock ≥ ${deadDays} hr · Sisa minimal cabang asal ≥ ${minKeepPcs} PCS · Maks penarikan ${maxTransferPct}%.`;
+              settingsFeedback.textContent = `✓ Tersimpan: Dead Stock ≥ ${deadDays} hr · Sisa minimal ≥ ${minKeepPcs} PCS · Maks tarik ${maxTransferPct}% · Pengingat MT ≤ ${mtWarningDays} hr.`;
               setTimeout(() => { settingsFeedback.style.display = 'none'; }, 5000);
             }
             // Muat ulang tab analitik aktif jika ada
             if (typeof loadABCAgingData === 'function') loadABCAgingData();
             if (typeof loadRebalanceData === 'function') loadRebalanceData();
             if (typeof loadPOData === 'function') loadPOData();
+            if (typeof loadMTExpiryAlert === 'function') loadMTExpiryAlert(false);
           } else {
             alert(json.message || 'Gagal menyimpan pengaturan.');
           }
@@ -1486,6 +1492,7 @@ document.addEventListener('DOMContentLoaded', () => {
           const inputDays = document.getElementById('input-setting-deadstock-days');
           const inputMinKeep = document.getElementById('input-setting-min-keep-pcs');
           const inputMaxPct = document.getElementById('input-setting-max-transfer-pct');
+          const inputMtDays = document.getElementById('input-setting-mt-warning-days');
           if (inputDays && json.settings.deadStockDays !== undefined) {
             inputDays.value = json.settings.deadStockDays;
           }
@@ -1494,6 +1501,9 @@ document.addEventListener('DOMContentLoaded', () => {
           }
           if (inputMaxPct && json.settings.maxTransferPct !== undefined) {
             inputMaxPct.value = json.settings.maxTransferPct;
+          }
+          if (inputMtDays && json.settings.mtWarningDays !== undefined) {
+            inputMtDays.value = String(json.settings.mtWarningDays);
           }
           customOutletAliasesState = (json.settings.customOutletAliases && typeof json.settings.customOutletAliases === 'object')
             ? { ...json.settings.customOutletAliases }
@@ -2765,6 +2775,8 @@ document.addEventListener('DOMContentLoaded', () => {
       let statusBadge = '';
       if (s.poStatus === 'DISCONTINUE') {
         statusBadge = `<span class="status-badge" style="background: rgba(148, 163, 184, 0.16); color: var(--text-muted);">⛔ DISCONTINUE</span>`;
+      } else if (s.poStatus === 'EXPIRED') {
+        statusBadge = `<span class="status-badge badge-high-urgency" title="${escapeHtml(s.poReason || '')}">💀 EXPIRED</span>`;
       } else if (s.poStatus === 'URGENT') {
         statusBadge = `<span class="status-badge badge-high-urgency">🔴 MENDESAK</span>`;
       } else if (s.poStatus === 'NEED_PO') {
@@ -2778,7 +2790,10 @@ document.addEventListener('DOMContentLoaded', () => {
       const mustHaveBadge = s.isMustHave
         ? ` <span class="status-badge" style="background: rgba(239, 68, 68, 0.16); color: #f87171; font-size: 9.5px; padding: 1px 5px;">🔥 WAJIB ADA</span>`
         : '';
-      const emptyInfo = s.emptyBranchesCount > 0 && !s.isDiscontinue
+      const expiredNote = s.isExpired
+        ? `<div style="font-size: 10px; color: #f87171; margin-top: 2px;">MT lewat (${escapeHtml(s.expiryDate || '')}) · Dikecualikan dari PO (order MT baru)</div>`
+        : '';
+      const emptyInfo = s.emptyBranchesCount > 0 && !s.isDiscontinue && !s.isExpired
         ? `<div style="font-size: 10px; color: var(--status-danger); margin-top: 2px;">${s.emptyBranchesCount} cabang kosong</div>`
         : '';
 
@@ -2794,7 +2809,7 @@ document.addEventListener('DOMContentLoaded', () => {
             <div style="font-weight: 700;">
               <a href="javascript:void(0)" class="outlet-name-link" data-action="open-po-outlets" data-code="${escapeHtml(s.itemCode)}" style="color: var(--text-primary); text-decoration: none; border-bottom: 1px dashed rgba(6, 182, 212, 0.45);" title="Klik untuk lihat penjualan &amp; stok real semua cabang">${escapeHtml(s.itemName)}</a>${mustHaveBadge}
             </div>
-            ${emptyInfo}
+            ${expiredNote}${emptyInfo}
           </td>
           <td>
             <div style="font-size: 11.5px; color: var(--accent-cyan);">${escapeHtml(s.merk || '-')}</div>
@@ -4694,5 +4709,280 @@ document.addEventListener('DOMContentLoaded', () => {
       alert('Error: ' + e.message);
     }
   };
+
+  // ============================================================
+  // POPUP PENGINGAT MASA TENGGANG / EXPIRED (MT EXPIRY ALERT)
+  // ============================================================
+  let mtExpiryData = null;
+
+  async function loadMTExpiryAlert(autoOpen = false, daysOverride = null) {
+    try {
+      let url = '/api/analytics/expiring-items';
+      if (daysOverride !== null && !isNaN(daysOverride)) {
+        url += `?days=${encodeURIComponent(daysOverride)}`;
+      }
+      const res = await fetch(url);
+      if (!res.ok) return;
+      const json = await res.json();
+      if (!json.success || !json.data) return;
+
+      mtExpiryData = json.data;
+      const totalWithStock = mtExpiryData.summary?.totalWithStock || 0;
+
+      // Update topbar indicator button
+      const topbarBtn = document.getElementById('btn-topbar-mt-alert');
+      const topbarText = document.getElementById('topbar-mt-alert-text');
+      if (topbarBtn && topbarText) {
+        if (totalWithStock > 0) {
+          topbarBtn.style.display = 'inline-flex';
+          topbarText.textContent = `${totalWithStock} Item MT`;
+        } else {
+          topbarBtn.style.display = 'none';
+        }
+      }
+
+      // Sync period selector inside modal
+      const periodSelect = document.getElementById('mt-expiry-period-select');
+      if (periodSelect && mtExpiryData.warningDays) {
+        const valStr = String(mtExpiryData.warningDays);
+        if (Array.from(periodSelect.options).some(o => o.value === valStr)) {
+          periodSelect.value = valStr;
+        }
+      }
+
+      // Always auto-open popup on entry when there are expiring/expired items with stock > 0
+      if (autoOpen && totalWithStock > 0) {
+        openMTExpiryModal();
+      } else {
+        const backdrop = document.getElementById('mt-expiry-modal-backdrop');
+        if (backdrop && backdrop.style.display !== 'none') {
+          renderMTExpiryModalTable();
+        }
+      }
+    } catch (err) {
+      console.warn('MT Expiry check skipped:', err.message);
+    }
+  }
+
+  function openMTExpiryModal() {
+    if (!mtExpiryData) return;
+    const backdrop = document.getElementById('mt-expiry-modal-backdrop');
+    const badgeEl = document.getElementById('mt-expiry-badge');
+    const subtitleEl = document.getElementById('mt-expiry-modal-subtitle');
+    const cardsEl = document.getElementById('mt-expiry-summary-cards');
+    const s = mtExpiryData.summary || {};
+
+    if (badgeEl) {
+      badgeEl.textContent = `${s.totalWithStock || 0} SKU (${(s.totalStockPcs || 0).toLocaleString('id-ID')} PCS)`;
+    }
+    if (subtitleEl) {
+      subtitleEl.textContent = `Stok per ${formatDateDisplay(mtExpiryData.stockDate)} · Batas peringatan: ≤ ${mtExpiryData.warningDays} hari dari hari ini (${formatDateDisplay(mtExpiryData.today)})`;
+    }
+
+    if (cardsEl) {
+      cardsEl.innerHTML = `
+        <div class="outlet-action-card" data-mt-card="EXPIRED" style="border-color: rgba(239, 68, 68, 0.4); background: rgba(239, 68, 68, 0.08);">
+          <div class="outlet-action-card-header" style="color: #f87171;">💀 Sudah Expired</div>
+          <div style="font-size: 18px; font-weight: 800; color: var(--text-primary);">${s.expiredWithStock || 0} SKU</div>
+          <div class="outlet-action-card-desc">Lewat masa tenggang &amp; masih ada stok</div>
+        </div>
+        <div class="outlet-action-card" data-mt-card="CRITICAL" style="border-color: rgba(245, 158, 11, 0.4); background: rgba(245, 158, 11, 0.08);">
+          <div class="outlet-action-card-header" style="color: var(--status-warning);">🔴 Kritis (&le; 30 Hari)</div>
+          <div style="font-size: 18px; font-weight: 800; color: var(--text-primary);">${s.criticalWithStock || 0} SKU</div>
+          <div class="outlet-action-card-desc">Segera habiskan / pindahkan ke cabang laris</div>
+        </div>
+        <div class="outlet-action-card" data-mt-card="WARNING" style="border-color: rgba(6, 182, 212, 0.35); background: rgba(6, 182, 212, 0.06);">
+          <div class="outlet-action-card-header" style="color: var(--accent-cyan);">🟡 Waspada (31–${mtExpiryData.warningDays} Hari)</div>
+          <div style="font-size: 18px; font-weight: 800; color: var(--text-primary);">${s.warningWithStock || 0} SKU</div>
+          <div class="outlet-action-card-desc">Pantau pergerakan stok sebelum kritis</div>
+        </div>
+      `;
+
+      cardsEl.querySelectorAll('[data-mt-card]').forEach(card => {
+        card.addEventListener('click', () => {
+          const st = card.getAttribute('data-mt-card');
+          const statusFilter = document.getElementById('mt-expiry-status-filter');
+          if (statusFilter) {
+            statusFilter.value = statusFilter.value === st ? 'ALL' : st;
+            renderMTExpiryModalTable();
+          }
+        });
+      });
+    }
+
+    renderMTExpiryModalTable();
+    if (backdrop) backdrop.style.display = 'flex';
+    if (window.lucide) setTimeout(() => lucide.createIcons(), 20);
+  }
+
+  function closeMTExpiryModal() {
+    const backdrop = document.getElementById('mt-expiry-modal-backdrop');
+    if (backdrop) backdrop.style.display = 'none';
+  }
+
+  function getFilteredMTItems() {
+    if (!mtExpiryData || !Array.isArray(mtExpiryData.items)) return [];
+    const query = (document.getElementById('mt-expiry-search')?.value || '').toLowerCase().trim();
+    const statusFilter = document.getElementById('mt-expiry-status-filter')?.value || 'ALL';
+    const showZero = document.getElementById('mt-expiry-show-zero')?.checked || false;
+
+    return mtExpiryData.items.filter(item => {
+      if (!showZero && item.totalStock <= 0) return false;
+      if (statusFilter !== 'ALL' && item.mtStatus !== statusFilter) return false;
+      if (query) {
+        const matchItem = item.itemName.toLowerCase().includes(query) || item.itemCode.toLowerCase().includes(query) || (item.merk || '').toLowerCase().includes(query);
+        const matchOutlet = (item.outlets || []).some(o => o.outlet.toLowerCase().includes(query));
+        if (!matchItem && !matchOutlet) return false;
+      }
+      return true;
+    });
+  }
+
+  function renderMTExpiryModalTable() {
+    const tbody = document.getElementById('mt-expiry-tbody');
+    const footerEl = document.getElementById('mt-expiry-footer-stats');
+    if (!tbody || !mtExpiryData) return;
+
+    const filtered = getFilteredMTItems();
+    if (filtered.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="10" style="text-align: center; padding: 28px; color: var(--text-muted);">Tidak ada item masa tenggang yang sesuai filter.</td></tr>`;
+      if (footerEl) footerEl.textContent = '';
+      return;
+    }
+
+    let totalPcs = 0;
+    const rowsHtml = filtered.map((item, idx) => {
+      totalPcs += item.totalStock || 0;
+      let sisaBadge = '';
+      if (item.daysRemaining < 0) {
+        sisaBadge = `<span class="status-badge badge-high-urgency" style="font-size: 10px;">💀 Lewat ${Math.abs(item.daysRemaining)} hr</span>`;
+      } else if (item.daysRemaining === 0) {
+        sisaBadge = `<span class="status-badge badge-high-urgency" style="font-size: 10px;">🔴 HARI INI!</span>`;
+      } else if (item.daysRemaining <= 30) {
+        sisaBadge = `<span class="status-badge badge-high-urgency" style="font-size: 10px;">🔴 ${item.daysRemaining} hr lagi</span>`;
+      } else {
+        sisaBadge = `<span class="status-badge badge-med-urgency" style="font-size: 10px;">🟡 ${item.daysRemaining} hr lagi</span>`;
+      }
+
+      const holdersText = (item.topOutlets || []).length > 0
+        ? item.topOutlets.map(o => `<span style="white-space: nowrap;">${escapeHtml(o.outlet)} (<strong>${o.stock}</strong>)</span>`).join(', ') +
+          (item.outlets.length > 3 ? ` <span style="color: var(--accent-cyan);">+${item.outlets.length - 3} cab</span>` : '')
+        : '<span style="color: var(--text-muted);">-</span>';
+
+      return `
+        <tr>
+          <td style="text-align: center; color: var(--text-muted);">${idx + 1}</td>
+          <td>
+            <div style="font-weight: 700;">${escapeHtml(item.itemName)}</div>
+            <div style="font-size: 10px; color: var(--text-muted); font-family: monospace;">${escapeHtml(item.itemCode)} · ADS: ${item.ads}/hr</div>
+          </td>
+          <td style="font-size: 11px; color: var(--accent-cyan);">${escapeHtml(item.merk || '-')}</td>
+          <td style="text-align: center; font-weight: 700; white-space: nowrap;">${formatDateDisplay(item.expiryDate)}</td>
+          <td style="text-align: center;">${sisaBadge}</td>
+          <td style="text-align: right; font-weight: 700;">${(item.gdgStock || 0).toLocaleString('id-ID')}</td>
+          <td style="text-align: right; font-weight: 700;">${(item.outletStock || 0).toLocaleString('id-ID')}</td>
+          <td style="text-align: right; font-weight: 800; color: ${item.totalStock > 0 ? 'var(--status-warning)' : 'var(--text-muted)'};">${(item.totalStock || 0).toLocaleString('id-ID')}</td>
+          <td style="font-size: 10.5px; color: var(--text-secondary); max-width: 210px;">${holdersText}</td>
+          <td style="text-align: center;">
+            <button type="button" class="btn btn-secondary btn-sm" data-action="mt-jump-transfer" data-code="${escapeHtml(item.itemCode)}" style="padding: 3px 8px; font-size: 10.5px; white-space: nowrap;" title="Cari di Saran Transfer">
+              🚚 Transfer
+            </button>
+          </td>
+        </tr>
+      `;
+    }).join('');
+
+    tbody.innerHTML = rowsHtml;
+    if (footerEl) {
+      footerEl.textContent = `Menampilkan ${filtered.length} SKU · Total Stok Terancam: ${totalPcs.toLocaleString('id-ID')} PCS`;
+    }
+  }
+
+  function setupMTExpiryControls() {
+    const topbarBtn = document.getElementById('btn-topbar-mt-alert');
+    const backdrop = document.getElementById('mt-expiry-modal-backdrop');
+    const btnClose = document.getElementById('btn-close-mt-expiry-modal');
+    const btnCloseBottom = document.getElementById('btn-close-mt-expiry-modal-bottom');
+    const searchInput = document.getElementById('mt-expiry-search');
+    const periodSelect = document.getElementById('mt-expiry-period-select');
+    const statusFilter = document.getElementById('mt-expiry-status-filter');
+    const showZeroCheck = document.getElementById('mt-expiry-show-zero');
+    const btnExport = document.getElementById('btn-export-mt-expiry');
+    const tbody = document.getElementById('mt-expiry-tbody');
+
+    if (topbarBtn) topbarBtn.addEventListener('click', openMTExpiryModal);
+    if (btnClose) btnClose.addEventListener('click', closeMTExpiryModal);
+    if (btnCloseBottom) btnCloseBottom.addEventListener('click', closeMTExpiryModal);
+    if (backdrop) {
+      backdrop.addEventListener('click', (e) => {
+        if (e.target === backdrop) closeMTExpiryModal();
+      });
+    }
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && backdrop && backdrop.style.display !== 'none') {
+        closeMTExpiryModal();
+      }
+    });
+
+    if (searchInput) searchInput.addEventListener('input', renderMTExpiryModalTable);
+    if (statusFilter) statusFilter.addEventListener('change', renderMTExpiryModalTable);
+    if (showZeroCheck) showZeroCheck.addEventListener('change', renderMTExpiryModalTable);
+
+    if (periodSelect) {
+      periodSelect.addEventListener('change', async () => {
+        const days = parseInt(periodSelect.value, 10) || 60;
+        await loadMTExpiryAlert(false, days);
+        openMTExpiryModal();
+      });
+    }
+
+    if (tbody) {
+      tbody.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-action="mt-jump-transfer"]');
+        if (btn) {
+          const code = btn.getAttribute('data-code');
+          closeMTExpiryModal();
+          const tabBtn = document.querySelector('.tab-btn[data-tab="rebalance"]');
+          if (tabBtn) tabBtn.click();
+          setTimeout(() => {
+            const rebSearch = document.getElementById('rebalance-search-input');
+            if (rebSearch) {
+              rebSearch.value = code;
+              renderRebalanceTable();
+            }
+          }, 150);
+        }
+      });
+    }
+
+    if (btnExport) {
+      btnExport.addEventListener('click', async () => {
+        const filtered = getFilteredMTItems();
+        if (!filtered.length) {
+          alert('Tidak ada data untuk diekspor.');
+          return;
+        }
+        try { await ensureXLSX(); } catch (e) { alert('Pustaka ekspor Excel gagal dimuat.'); return; }
+        const rows = filtered.map((item, i) => ({
+          'No': i + 1,
+          'Kode Item': item.itemCode,
+          'Nama Produk': item.itemName,
+          'Merk': item.merk,
+          'Tanggal MT': item.expiryDate,
+          'Sisa Hari': item.daysRemaining,
+          'Status': item.mtStatus,
+          'Stok GDG': item.gdgStock,
+          'Stok Outlet': item.outletStock,
+          'Total Stok': item.totalStock,
+          'ADS (/Hari)': item.ads,
+          'Rincian Cabang': (item.outlets || []).map(o => `${o.outlet} (${o.stock})`).join(', ')
+        }));
+        const ws = XLSX.utils.json_to_sheet(rows);
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, ws, 'Masa_Tenggang');
+        XLSX.writeFile(wb, `Pengingat_MT_Expired_${mtExpiryData.today || 'Aktif'}.xlsx`);
+      });
+    }
+  }
 });
 

@@ -337,6 +337,13 @@ const server = http.createServer((req, res) => {
           }
           db.setSetting('targetDays', val);
         }
+        if (payload.mtWarningDays !== undefined) {
+          const val = parseInt(payload.mtWarningDays, 10);
+          if (isNaN(val) || val < 1 || val > 365) {
+            return sendJson(req, res, 400, { success: false, message: 'Periode pengingat Masa Tenggang harus antara 1 sampai 365 hari.' });
+          }
+          db.setSetting('mtWarningDays', val);
+        }
         if (payload.categoryTransferRules !== undefined && typeof payload.categoryTransferRules === 'object') {
           const cleaned = {};
           Object.entries(payload.categoryTransferRules).forEach(([cat, rule]) => {
@@ -769,6 +776,18 @@ const server = http.createServer((req, res) => {
       if (!allowedBuckets.includes(bucketType)) bucketType = 'week';
       const itemGroup = parsedUrl.searchParams.get('itemGroup') || null;
       const data = db.getTrendAnalysis(bucketType, itemGroup);
+      return sendJson(req, res, 200, { success: true, data });
+    } catch (err) {
+      return sendJson(req, res, 500, { success: false, message: err.message });
+    }
+  }
+
+  if (req.method === 'GET' && pathname === '/api/analytics/expiring-items') {
+    try {
+      const stockDate = parsedUrl.searchParams.get('stockDate') || undefined;
+      const daysParam = parsedUrl.searchParams.get('days');
+      const daysOverride = daysParam !== null ? parseInt(daysParam, 10) : null;
+      const data = db.getExpiringItems(stockDate, daysOverride);
       return sendJson(req, res, 200, { success: true, data });
     } catch (err) {
       return sendJson(req, res, 500, { success: false, message: err.message });
