@@ -4884,7 +4884,7 @@ document.addEventListener('DOMContentLoaded', () => {
           <td style="text-align: right; font-weight: 800; color: ${item.totalStock > 0 ? 'var(--status-warning)' : 'var(--text-muted)'};">${(item.totalStock || 0).toLocaleString('id-ID')}</td>
           <td style="font-size: 10.5px; color: var(--text-secondary); max-width: 210px;">${holdersText}</td>
           <td style="text-align: center;">
-            <button type="button" class="btn btn-secondary btn-sm" data-action="mt-jump-transfer" data-code="${escapeHtml(item.itemCode)}" style="padding: 3px 8px; font-size: 10.5px; white-space: nowrap;" title="Cari di Saran Transfer">
+            <button type="button" class="btn btn-secondary btn-sm" data-action="mt-jump-transfer" data-code="${escapeHtml(item.itemCode)}" data-name="${escapeHtml(item.itemName)}" style="padding: 3px 8px; font-size: 10.5px; white-space: nowrap;" title="Cari di Saran Transfer">
               🚚 Transfer
             </button>
           </td>
@@ -4941,16 +4941,18 @@ document.addEventListener('DOMContentLoaded', () => {
         const btn = e.target.closest('[data-action="mt-jump-transfer"]');
         if (btn) {
           const code = btn.getAttribute('data-code');
+          const name = btn.getAttribute('data-name');
           closeMTExpiryModal();
+          const rebSearch = document.getElementById('rebalance-search-input');
+          if (rebSearch) {
+            rebSearch.value = name || code || '';
+          }
           const tabBtn = document.querySelector('.tab-btn[data-tab="rebalance"]');
           if (tabBtn) tabBtn.click();
           setTimeout(() => {
-            const rebSearch = document.getElementById('rebalance-search-input');
-            if (rebSearch) {
-              rebSearch.value = code;
-              renderRebalanceTable();
-            }
-          }, 150);
+            if (rebSearch && !rebSearch.value) rebSearch.value = name || code || '';
+            renderRebalanceTable();
+          }, 200);
         }
       });
     }
