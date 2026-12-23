@@ -2142,13 +2142,70 @@
     </div>
   </div>
 
+  <!-- ============================================================ -->
+  <!-- MODAL: RINCIAN SEMUA CABANG PEMEGANG STOK (DEADSTOCK / MT)   -->
+  <!-- ============================================================ -->
+  <div id="branch-holders-modal-backdrop" class="modal-backdrop" style="display: none; z-index: 1400;">
+    <div id="branch-holders-modal" class="custom-modal glass-panel" style="width: 680px; max-width: 95vw; max-height: 88vh;" role="dialog" aria-modal="true" aria-labelledby="branch-holders-modal-title">
+      <div class="modal-header">
+        <div>
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <h3 id="branch-holders-modal-title" style="margin: 0; font-size: 15px; font-weight: 800; color: var(--text-primary);">Rincian Cabang Pemegang Stok</h3>
+            <span id="branch-holders-modal-badge"></span>
+          </div>
+          <div id="branch-holders-modal-subtitle" style="font-size: 11.5px; color: var(--text-secondary); margin-top: 3px;"></div>
+        </div>
+        <button id="btn-close-branch-holders-modal" type="button" class="btn-icon-square" title="Tutup (Esc)">
+          <i data-lucide="x"></i>
+        </button>
+      </div>
+
+      <div class="modal-body" style="padding: 14px 18px;">
+        <div id="branch-holders-modal-summary" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; margin-bottom: 12px;"></div>
+
+        <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px;">
+          <input type="text" id="branch-holders-modal-search" placeholder="Cari nama cabang..." style="flex: 1; min-width: 150px; padding: 6px 10px; font-size: 12px; border-radius: var(--radius-sm); border: 1px solid var(--panel-border); background: var(--input-bg); color: var(--text-primary);">
+          <select id="branch-holders-modal-sort" style="padding: 6px 10px; font-size: 12px; border-radius: var(--radius-sm); border: 1px solid var(--panel-border); background: var(--input-bg); color: var(--text-primary);">
+            <option value="stock_desc">Urut: Stok Terbanyak</option>
+            <option value="stock_asc">Urut: Stok Terdikit</option>
+            <option value="outlet_asc">Urut: Nama Cabang (A–Z)</option>
+          </select>
+          <button id="btn-export-branch-holders" type="button" class="btn btn-success btn-sm" style="padding: 6px 10px; font-size: 11.5px;">
+            <i data-lucide="file-spreadsheet" style="width: 13px; height: 13px;"></i> Ekspor (XLSX)
+          </button>
+        </div>
+
+        <div style="max-height: 45vh; overflow-y: auto; border: 1px solid var(--panel-border); border-radius: var(--radius-sm);">
+          <table class="analytics-table" style="font-size: 11.5px; width: 100%;">
+            <thead>
+              <tr>
+                <th style="width: 40px; text-align: center;">No</th>
+                <th>Cabang / Outlet</th>
+                <th style="text-align: right;">Stok (PCS)</th>
+                <th style="text-align: right; width: 95px;">Porsi Stok</th>
+              </tr>
+            </thead>
+            <tbody id="branch-holders-modal-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="modal-footer" style="padding: 12px 18px; border-top: 1px solid var(--panel-border); display: flex; justify-content: space-between; align-items: center;">
+        <span id="branch-holders-modal-footer-stats" style="font-size: 11.5px; color: var(--text-muted);"></span>
+        <button id="btn-close-branch-holders-modal-bottom" type="button" class="btn btn-secondary" style="padding: 6px 14px; font-size: 12px;">
+          Tutup
+        </button>
+      </div>
+    </div>
+  </div>
+
   <!-- Load internal Javascript Modules (deferred: downloads overlap with
        HTML parsing/CDN scripts above, execution stays in this order) -->
   <script defer src="data/stock-data.js?v=3.11"></script>
   <script defer src="js/stock-analytics.js?v=3.11"></script>
   <script defer src="js/outlet-sorter.js?v=3.11"></script>
   <script defer src="js/inventory-rebalancer.js?v=3.11"></script>
-  <script defer src="js/app.js?v=3.13"></script>
+  <script defer src="js/app.js?v=3.14"></script>
 
   <!-- Auto-initialize lucide icons. Deferred scripts above only finish
        running right before DOMContentLoaded, so `lucide` isn't guaranteed to

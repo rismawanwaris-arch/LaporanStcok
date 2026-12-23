@@ -96,6 +96,7 @@ document.addEventListener('DOMContentLoaded', () => {
     setupTrendAnalysisControls();
     setupImportCenter();
     setupMTExpiryControls();
+    setupBranchHoldersModalControls();
 
     // Check backend API and database first, fallback to static CSV
     checkBackendAndLoad();
@@ -4869,8 +4870,12 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       const holdersText = (item.topOutlets || []).length > 0
-        ? item.topOutlets.map(o => `<span style="white-space: nowrap;">${escapeHtml(o.outlet)} (<strong>${o.stock}</strong>)</span>`).join(', ') +
-          (item.outlets.length > 3 ? ` <span style="color: var(--accent-cyan);">+${item.outlets.length - 3} cab</span>` : '')
+        ? `<button type="button" data-action="mt-view-holders" data-code="${escapeHtml(item.itemCode)}" style="background: none; border: none; padding: 0; text-align: left; cursor: pointer; color: var(--text-secondary); font-size: 10.5px; line-height: 1.4;" title="Klik untuk melihat seluruh cabang pemegang stok">` +
+            item.topOutlets.map(o => `<span style="white-space: nowrap;">${escapeHtml(o.outlet)} (<strong style="color: var(--text-primary);">${o.stock}</strong>)</span>`).join(', ') +
+            (item.outlets.length > 3
+              ? ` <span class="badge" style="background: rgba(6, 182, 212, 0.16); color: var(--accent-cyan); font-weight: 700; padding: 1px 6px; border-radius: 10px; text-decoration: underline;">+${item.outlets.length - 3} cab</span>`
+              : ` <span style="color: var(--accent-cyan); font-size: 10px; text-decoration: underline;">(Detail)</span>`) +
+          `</button>`
         : '<span style="color: var(--text-muted);">-</span>';
 
       return `
@@ -4923,6 +4928,8 @@ document.addEventListener('DOMContentLoaded', () => {
       });
     }
     document.addEventListener('keydown', (e) => {
+      const holdersBackdrop = document.getElementById('branch-holders-modal-backdrop');
+      if (holdersBackdrop && holdersBackdrop.style.display !== 'none') return;
       if (e.key === 'Escape' && backdrop && backdrop.style.display !== 'none') {
         closeMTExpiryModal();
       }
@@ -4942,6 +4949,24 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (tbody) {
       tbody.addEventListener('click', (e) => {
+        const viewBtn = e.target.closest('[data-action="mt-view-holders"]');
+        if (viewBtn) {
+          const code = viewBtn.getAttribute('data-code');
+          const item = (mtExpiryData?.items || []).find(i => i.itemCode === code);
+          if (item) {
+            openBranchHoldersModal({
+              code: item.itemCode,
+              name: item.itemName,
+              merk: item.merk,
+              subtitle: `Tanggal MT: ${formatDateDisplay(item.expiryDate)} · Stok per ${formatDateDisplay(mtExpiryData.stockDate)}`,
+              gdgStock: item.gdgStock,
+              outletStock: item.outletStock,
+              totalStock: item.totalStock,
+              outlets: item.outlets || []
+            });
+          }
+          return;
+        }
         const btn = e.target.closest('[data-action="mt-jump-transfer"]');
         if (btn) {
           const code = btn.getAttribute('data-code');
@@ -5148,8 +5173,14 @@ document.addEventListener('DOMContentLoaded', () => {
         ? `Jual terakhir: <strong>${formatDateDisplay(item.lastSaleDate)}</strong> (${item.agingDays} hr lalu)`
         : `<span style="color: #f87171; font-weight: 700;">Belum pernah terjual</span>${item.lastPurchaseDate ? `<div style="font-size: 10px; color: var(--text-muted);">Beli terakhir: ${formatDateDisplay(item.lastPurchaseDate)}</div>` : ''}`;
 
-      const holdersText = (item.topOutlets || []).map(o => `${escapeHtml(o.outlet)} (<strong>${o.stock}</strong>)`).join(', ') +
-        ((item.outletsCount || 0) > 3 ? ` <span style="color: var(--accent-cyan);">+${item.outletsCount - 3} cab</span>` : '');
+      const holdersText = (item.topOutlets || []).length > 0
+        ? `<button type="button" data-action="ds-view-holders" data-code="${escapeHtml(item.code)}" style="background: none; border: none; padding: 0; text-align: left; cursor: pointer; color: var(--text-secondary); font-size: 10.5px; line-height: 1.4;" title="Klik untuk melihat seluruh cabang pemegang stok">` +
+            item.topOutlets.map(o => `${escapeHtml(o.outlet)} (<strong style="color: var(--text-primary);">${o.stock}</strong>)`).join(', ') +
+            ((item.outletsCount || 0) > 3
+              ? ` <span class="badge" style="background: rgba(6, 182, 212, 0.16); color: var(--accent-cyan); font-weight: 700; padding: 1px 6px; border-radius: 10px; text-decoration: underline;">+${item.outletsCount - 3} cab</span>`
+              : ` <span style="color: var(--accent-cyan); font-size: 10px; text-decoration: underline;">(Detail)</span>`) +
+          `</button>`
+        : '-';
 
       return `
         <tr>
@@ -5185,8 +5216,32 @@ document.addEventListener('DOMContentLoaded', () => {
     const hideDiscontinueEl = document.getElementById('ds-hide-discontinue');
     const searchInput = document.getElementById('ds-search-input');
     const btnExport = document.getElementById('btn-export-ds');
+    const dsTable = document.getElementById('ds-table');
 
     initSortableTable('ds-table-body', renderDeadstockTable);
+
+    if (dsTable && !dsTable.dataset.holdersWired) {
+      dsTable.dataset.holdersWired = 'true';
+      dsTable.addEventListener('click', (e) => {
+        const viewBtn = e.target.closest('[data-action="ds-view-holders"]');
+        if (viewBtn) {
+          const code = viewBtn.getAttribute('data-code');
+          const item = (deadstockData?.items || []).find(i => i.code === code);
+          if (item) {
+            openBranchHoldersModal({
+              code: item.code,
+              name: item.name,
+              merk: item.merk,
+              subtitle: `${item.itemGroup || '-'} · Stok per ${formatDateDisplay(deadstockData.latestStockDate)}`,
+              gdgStock: item.gdgStock,
+              outletStock: item.outletStock,
+              totalStock: item.totalStock,
+              outlets: item.outlets || []
+            });
+          }
+        }
+      });
+    }
 
     if (typeFilter) typeFilter.addEventListener('change', renderDeadstockTable);
     if (outletFilter) outletFilter.addEventListener('change', renderDeadstockTable);
@@ -5222,6 +5277,155 @@ document.addEventListener('DOMContentLoaded', () => {
         const wb = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(wb, ws, 'Analisa_Deadstock');
         XLSX.writeFile(wb, `Analisa_Deadstock_${deadstockData.latestStockDate || 'Aktif'}.xlsx`);
+      });
+    }
+  }
+
+  // ============================================================
+  // MODAL: RINCIAN SEMUA CABANG PEMEGANG STOK (DEADSTOCK / MT)
+  // ============================================================
+  let currentBranchHoldersItem = null;
+
+  function openBranchHoldersModal(payload) {
+    if (!payload) return;
+    currentBranchHoldersItem = payload;
+
+    const backdrop = document.getElementById('branch-holders-modal-backdrop');
+    const titleEl = document.getElementById('branch-holders-modal-title');
+    const badgeEl = document.getElementById('branch-holders-modal-badge');
+    const subtitleEl = document.getElementById('branch-holders-modal-subtitle');
+    const summaryEl = document.getElementById('branch-holders-modal-summary');
+    const searchEl = document.getElementById('branch-holders-modal-search');
+    const sortEl = document.getElementById('branch-holders-modal-sort');
+
+    if (searchEl) searchEl.value = '';
+    if (sortEl) sortEl.value = 'stock_desc';
+    if (titleEl) titleEl.textContent = payload.name || 'Rincian Cabang Pemegang Stok';
+    if (badgeEl) {
+      badgeEl.innerHTML = `<span style="font-family: monospace; font-size: 11px; padding: 2px 7px; border-radius: 5px; background: rgba(6, 182, 212, 0.14); color: var(--accent-cyan);">${escapeHtml(payload.code || '')}</span>`;
+    }
+    if (subtitleEl) {
+      subtitleEl.textContent = `${payload.merk || '-'} · ${payload.subtitle || ''}`;
+    }
+    if (summaryEl) {
+      summaryEl.innerHTML = `
+        <div style="padding: 8px 12px; border-radius: var(--radius-sm); background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.25);">
+          <div style="font-size: 10.5px; color: var(--text-secondary);">Stok Gudang (GDG)</div>
+          <div style="font-size: 16px; font-weight: 800; color: var(--status-success);">${(payload.gdgStock || 0).toLocaleString('id-ID')} PCS</div>
+        </div>
+        <div style="padding: 8px 12px; border-radius: var(--radius-sm); background: rgba(6, 182, 212, 0.1); border: 1px solid rgba(6, 182, 212, 0.25);">
+          <div style="font-size: 10.5px; color: var(--text-secondary);">Stok Outlet</div>
+          <div style="font-size: 16px; font-weight: 800; color: var(--accent-cyan);">${(payload.outletStock || 0).toLocaleString('id-ID')} PCS</div>
+        </div>
+        <div style="padding: 8px 12px; border-radius: var(--radius-sm); background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.25);">
+          <div style="font-size: 10.5px; color: var(--text-secondary);">Total Stok (${(payload.outlets || []).length} Cabang)</div>
+          <div style="font-size: 16px; font-weight: 800; color: var(--status-warning);">${(payload.totalStock || 0).toLocaleString('id-ID')} PCS</div>
+        </div>
+      `;
+    }
+
+    renderBranchHoldersModalTable();
+    if (backdrop) backdrop.style.display = 'flex';
+    if (window.lucide) setTimeout(() => lucide.createIcons(), 20);
+  }
+
+  function closeBranchHoldersModal() {
+    const backdrop = document.getElementById('branch-holders-modal-backdrop');
+    if (backdrop) backdrop.style.display = 'none';
+    currentBranchHoldersItem = null;
+  }
+
+  function renderBranchHoldersModalTable() {
+    const tbody = document.getElementById('branch-holders-modal-tbody');
+    const footerEl = document.getElementById('branch-holders-modal-footer-stats');
+    if (!tbody || !currentBranchHoldersItem) return;
+
+    const query = (document.getElementById('branch-holders-modal-search')?.value || '').toLowerCase().trim();
+    const sortVal = document.getElementById('branch-holders-modal-sort')?.value || 'stock_desc';
+    const totalAll = currentBranchHoldersItem.totalStock || 0;
+
+    let list = [...(currentBranchHoldersItem.outlets || [])].filter(o => {
+      if (query && !o.outlet.toLowerCase().includes(query)) return false;
+      return true;
+    });
+
+    if (sortVal === 'stock_asc') list.sort((a, b) => a.stock - b.stock);
+    else if (sortVal === 'outlet_asc') list.sort((a, b) => a.outlet.localeCompare(b.outlet));
+    else list.sort((a, b) => b.stock - a.stock);
+
+    if (list.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="4" style="text-align: center; padding: 24px; color: var(--text-muted);">Tidak ada cabang yang sesuai pencarian.</td></tr>`;
+      if (footerEl) footerEl.textContent = '';
+      return;
+    }
+
+    let sumStock = 0;
+    let rowsHtml = list.map((o, idx) => {
+      sumStock += o.stock || 0;
+      const pct = totalAll > 0 ? ((o.stock / totalAll) * 100).toFixed(1) : '0.0';
+      return `
+        <tr style="${o.outlet === 'GDG' ? 'background: rgba(6, 182, 212, 0.06);' : ''}">
+          <td style="text-align: center; color: var(--text-muted);">${idx + 1}</td>
+          <td style="font-weight: 700;">${escapeHtml(o.outlet)}${o.outlet === 'GDG' ? ' <span class="status-badge" style="font-size: 9.5px; padding: 1px 5px; background: rgba(6,182,212,0.15); color: var(--accent-cyan);">GUDANG</span>' : ''}</td>
+          <td style="text-align: right; font-weight: 800; color: var(--status-warning);">${(o.stock || 0).toLocaleString('id-ID')} PCS</td>
+          <td style="text-align: right; color: var(--text-secondary);">${pct}%</td>
+        </tr>
+      `;
+    }).join('');
+
+    rowsHtml += `
+      <tr style="background: rgba(255,255,255,0.04); font-weight: 800; border-top: 2px solid var(--panel-border);">
+        <td colspan="2" style="text-align: right;">TOTAL (${list.length} Cabang):</td>
+        <td style="text-align: right; color: var(--accent-cyan);">${sumStock.toLocaleString('id-ID')} PCS</td>
+        <td style="text-align: right;">${totalAll > 0 ? ((sumStock / totalAll) * 100).toFixed(1) : '100.0'}%</td>
+      </tr>
+    `;
+
+    tbody.innerHTML = rowsHtml;
+    if (footerEl) {
+      footerEl.textContent = `Menampilkan ${list.length} cabang pemegang stok · Total: ${sumStock.toLocaleString('id-ID')} PCS`;
+    }
+  }
+
+  function setupBranchHoldersModalControls() {
+    const backdrop = document.getElementById('branch-holders-modal-backdrop');
+    const btnClose = document.getElementById('btn-close-branch-holders-modal');
+    const btnCloseBottom = document.getElementById('btn-close-branch-holders-modal-bottom');
+    const searchEl = document.getElementById('branch-holders-modal-search');
+    const sortEl = document.getElementById('branch-holders-modal-sort');
+    const btnExport = document.getElementById('btn-export-branch-holders');
+
+    if (btnClose) btnClose.addEventListener('click', closeBranchHoldersModal);
+    if (btnCloseBottom) btnCloseBottom.addEventListener('click', closeBranchHoldersModal);
+    if (backdrop) {
+      backdrop.addEventListener('click', (e) => {
+        if (e.target === backdrop) closeBranchHoldersModal();
+      });
+    }
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && backdrop && backdrop.style.display !== 'none') {
+        closeBranchHoldersModal();
+      }
+    });
+    if (searchEl) searchEl.addEventListener('input', renderBranchHoldersModalTable);
+    if (sortEl) sortEl.addEventListener('change', renderBranchHoldersModalTable);
+
+    if (btnExport) {
+      btnExport.addEventListener('click', async () => {
+        if (!currentBranchHoldersItem || !currentBranchHoldersItem.outlets) return;
+        try { await ensureXLSX(); } catch (e) { alert('Pustaka ekspor Excel gagal dimuat.'); return; }
+        const rows = currentBranchHoldersItem.outlets.map((o, i) => ({
+          'No': i + 1,
+          'Kode Item': currentBranchHoldersItem.code,
+          'Nama Produk': currentBranchHoldersItem.name,
+          'Cabang / Outlet': o.outlet,
+          'Stok (PCS)': o.stock
+        }));
+        const ws = XLSX.utils.json_to_sheet(rows);
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, ws, 'Cabang_Pemegang_Stok');
+        const safeCode = (currentBranchHoldersItem.code || 'item').replace(/[^a-zA-Z0-9_-]/g, '_');
+        XLSX.writeFile(wb, `Cabang_Pemegang_Stok_${safeCode}.xlsx`);
       });
     }
   }
